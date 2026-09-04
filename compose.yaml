@@ -1,0 +1,37 @@
+services:
+  teldeck:
+    build:
+      context: .
+      args:
+        VERSION: ${TMD_VERSION:-dev}
+        GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
+    image: teldeck:${TMD_VERSION:-dev}
+    restart: unless-stopped
+    user: "${TMD_UID:-1000}:${TMD_GID:-1000}"
+    ports:
+      - "${TMD_BIND_ADDRESS:-127.0.0.1}:${TMD_PORT:-18787}:8787"
+      - "${TMD_REMOTE_BIND_ADDRESS:-127.0.0.1}:${TMD_REMOTE_PORT:-18788}:8788"
+    environment:
+      TMD_LISTEN: 0.0.0.0:8787
+      TMD_REMOTE_LISTEN: 0.0.0.0:8788
+      TMD_DATA_DIR: /app/data
+      TMD_DOWNLOAD_DIR: /app/downloads
+      TMD_MAX_CONCURRENT: ${TMD_MAX_CONCURRENT:-2}
+      TMD_RETRY_LIMIT: ${TMD_RETRY_LIMIT:-3}
+      TMD_SPEED_LIMIT: ${TMD_SPEED_LIMIT:-0}
+      TMD_AUTH_USERNAME: ${TMD_AUTH_USERNAME:-admin}
+      TMD_AUTH_PASSWORD_HASH_FILE: ${TMD_AUTH_PASSWORD_HASH_FILE:-/app/data/auth/password.bcrypt}
+      TMD_AUTH_ALLOWED_ORIGIN: ${TMD_AUTH_ALLOWED_ORIGIN:-}
+      TMD_AUTH_SECURE_COOKIE: ${TMD_AUTH_SECURE_COOKIE:-true}
+      TMD_TLS_CERT_FILE: ${TMD_TLS_CERT_FILE:-/app/data/tls/server.crt}
+      TMD_TLS_KEY_FILE: ${TMD_TLS_KEY_FILE:-/app/data/tls/server.key}
+    volumes:
+      - ${TMD_DATA_PATH:-./runtime/data}:/app/data
+      - ${TMD_DOWNLOAD_PATH:-./runtime/downloads}:/app/downloads
+    stop_grace_period: 15s
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 203.0.113.10/24

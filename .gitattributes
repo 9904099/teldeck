@@ -1,0 +1,20 @@
+# 统一行尾为 LF。
+# 背景：Windows 上 core.autocrlf=true 会把 packaging/fnos/cmd/* 生命周期脚本写成
+# CRLF，scp 到 fnOS 后 bash 直接报 syntax error near unexpected token '\r'，
+# 而 fnpack 只归档不校验 —— 坏包能一路"构建成功"。这里在仓库层强制收敛。
+* text=auto eol=lf
+
+# 二进制资产不做任何转换
+*.png binary
+*.ico binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.fpk binary
+
+# 生成物不参与 diff / 语言统计
+go.sum linguist-generated=true
+packaging/fnos/build/** linguist-generated=true

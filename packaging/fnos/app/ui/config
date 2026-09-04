@@ -1,0 +1,11 @@
+{
+  ".url": {
+    "Teldeck.Application": {
+      "title": "Telegram Downloader",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "url": "/cgi/ThirdParty/Teldeck/index.cgi",
+      "allUsers": false
+    }
+  }
+}

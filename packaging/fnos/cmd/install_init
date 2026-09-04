@@ -1,0 +1,32 @@
+#!/bin/bash
+set -eu
+export LC_ALL=C
+
+# fnOS 1.2.0401 invokes install_init during an in-place upgrade but does not
+# supply install-wizard answers. Upgrade-specific validation and state changes
+# remain in upgrade_init/upgrade_callback; do not reject the safe daemon path.
+if [ -n "${TRIM_OLD_APPVER:-}" ]; then
+  exit 0
+fi
+
+fail() {
+  printf '%s\n' "$1" >> "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+  exit 1
+}
+
+admin_password=${wizard_admin_password:-}
+access_origin=${wizard_access_origin:-}
+remote_listen=${wizard_remote_listen:-}
+
+[ "${wizard_agree_terms:-false}" = "true" ] || fail "必须确认使用范围"
+[ "${#admin_password}" -ge 12 ] || fail "管理员密码至少 12 个字符"
+[ "${#admin_password}" -le 72 ] || fail "管理员密码不能超过 72 个字符"
+case "${admin_password}" in *$'\n'*|*$'\r'*) fail "管理员密码必须是单行" ;; esac
+[ "${wizard_app_port:-}" = "18787" ] || fail "当前原生版本固定使用 18787"
+
+[ "${access_origin}" = "https://teldeck.example.com" ] || fail "管理入口必须是 https://teldeck.example.com"
+
+if [ -n "${remote_listen}" ]; then
+  [ "${remote_listen}" = "203.0.113.2:18788" ] || fail "移动 API 仅允许绑定已登记的 EasyTier 地址 203.0.113.2:18788"
+fi
+exit 0

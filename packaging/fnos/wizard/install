@@ -1,0 +1,89 @@
+[
+  {
+    "stepTitle": "使用范围",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "本应用只读取当前 Telegram 账号已有权限的聊天与媒体，不绕过内容保护、自毁、转发限制或访问控制。账号凭据、Session、数据库和下载文件仅保存在本机。"
+      },
+      {
+        "type": "switch",
+        "field": "wizard_agree_terms",
+        "label": "我确认仅下载自己有权访问和保存的内容",
+        "rules": [
+          {
+            "required": true,
+            "message": "请确认使用范围"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "stepTitle": "应用配置",
+    "items": [
+      {
+        "type": "text",
+        "field": "wizard_app_port",
+        "label": "HTTPS 管理端口",
+        "initValue": "18787",
+        "rules": [
+          {
+            "required": true,
+            "message": "请输入端口号"
+          },
+          {
+            "pattern": "^(18787)$",
+            "message": "当前原生版本固定使用 18787"
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "field": "wizard_access_origin",
+        "label": "管理入口 Origin",
+        "initValue": "https://teldeck.example.com",
+        "rules": [
+          {
+            "required": true,
+            "message": "请输入完整 HTTPS Origin"
+          },
+          {
+            "pattern": "^https://telegram\\.9904099\\.com$",
+            "message": "当前原生版本固定使用 https://teldeck.example.com"
+          }
+        ],
+        "helpText": "必须与浏览器实际访问地址逐字符一致，用于登录同源校验；后端证书由 OpenResty 终止。"
+      },
+      {
+        "type": "password",
+        "field": "wizard_admin_password",
+        "label": "管理员密码",
+        "rules": [
+          {
+            "required": true,
+            "message": "请输入管理员密码"
+          },
+          {
+            "pattern": "^[ -~]{12,72}$",
+            "message": "密码必须是 12–72 个 ASCII 可打印字符"
+          }
+        ],
+        "helpText": "不提供默认密码。为匹配 bcrypt 字节限制，当前仅接受 ASCII 可打印字符；应用只保存哈希，不保存明文。"
+      },
+      {
+        "type": "text",
+        "field": "wizard_remote_listen",
+        "label": "GramVault 移动 API 监听",
+        "initValue": "203.0.113.2:18788",
+        "rules": [
+          {
+            "pattern": "^$|^10\\.126\\.126\\.2:18788$",
+            "message": "仅允许 203.0.113.2:18788，留空表示关闭"
+          }
+        ],
+        "helpText": "默认只绑定飞牛 EasyTier 地址，不提供管理登录页。"
+      }
+    ]
+  }
+]

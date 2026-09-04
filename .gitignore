@@ -1,0 +1,31 @@
+/teldeck
+/dist/
+/runtime/
+/data/
+/downloads/
+/packaging/fnos/build/
+/packaging/fnos/*.fpk
+/packaging/fnos/*.fpk.sha256
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+*.part
+.env
+.env.*
+config.local.yaml
+
+# 凭据与密钥（绝不入库）
+*.bcrypt
+*.key
+*.crt
+*.pem
+
+# 编辑器与系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# 覆盖率
+*.out
+coverage.txt

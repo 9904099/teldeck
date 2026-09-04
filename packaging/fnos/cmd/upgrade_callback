@@ -1,0 +1,25 @@
+#!/bin/bash
+set -eu
+for required in "${TRIM_PKGVAR}/data" "${TRIM_PKGVAR}/runtime"; do
+  [ -d "${required}" ] || {
+    printf '%s\n' "升级后持久目录缺失：${required}" >> "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+    exit 1
+  }
+done
+umask 077
+for root in "${TRIM_PKGVAR}/data" "${TRIM_PKGVAR}/runtime"; do
+  find "${root}" -xdev -type d -exec chmod 700 {} +
+  find "${root}" -xdev -type f -exec chmod 600 {} +
+done
+public_certificate="${TRIM_PKGVAR}/data/tls/server.crt"
+if [ -f "${public_certificate}" ] && [ ! -L "${public_certificate}" ]; then
+  chmod 644 "${public_certificate}"
+fi
+web_access="${TRIM_PKGVAR}/runtime/web.access"
+web_access_tmp="${TRIM_PKGVAR}/runtime/web.access.tmp.$$"
+trap 'rm -f "${web_access_tmp}"' EXIT
+printf '%s\n%s\n' "https://teldeck.example.com" "https://nas.example.com" > "${web_access_tmp}"
+chmod 600 "${web_access_tmp}"
+mv -f "${web_access_tmp}" "${web_access}"
+trap - EXIT
+exit 0

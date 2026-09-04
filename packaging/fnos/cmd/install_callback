@@ -1,0 +1,50 @@
+#!/bin/bash
+set -eu
+export LC_ALL=C
+
+# fnOS 1.2.0401 also invokes install_callback during an in-place upgrade
+# without install-wizard answers. The upgrade callback owns all upgrade-time
+# state changes; never regenerate credentials or TLS material here.
+if [ -n "${TRIM_OLD_APPVER:-}" ]; then
+  exit 0
+fi
+
+DATA_DIR="${TRIM_PKGVAR}/data"
+AUTH_DIR="${DATA_DIR}/auth"
+TLS_DIR="${DATA_DIR}/tls"
+RUNTIME_DIR="${TRIM_PKGVAR}/runtime"
+BIN="${TRIM_APPDEST}/server/teldeck"
+app_port=${wizard_app_port:-}
+access_origin=${wizard_access_origin:-}
+admin_password=${wizard_admin_password:-}
+remote_listen=${wizard_remote_listen:-}
+
+[ "${app_port}" = "18787" ]
+[ "${#admin_password}" -ge 12 ] && [ "${#admin_password}" -le 72 ]
+case "${admin_password}" in *$'\n'*|*$'\r'*) exit 1 ;; esac
+[ "${access_origin}" = "https://teldeck.example.com" ]
+origin_host=teldeck.example.com
+if [ -n "${remote_listen}" ]; then
+  [ "${remote_listen}" = "203.0.113.2:18788" ]
+fi
+
+umask 077
+mkdir -p "${AUTH_DIR}" "${TLS_DIR}" "${DATA_DIR}/accounts" "${DATA_DIR}/sessions" "${RUNTIME_DIR}"
+printf '%s\n' "${app_port}" > "${RUNTIME_DIR}/app.port"
+printf '%s\n' "${access_origin}" > "${RUNTIME_DIR}/access.origin"
+printf '%s\n%s\n' "${access_origin}" "https://nas.example.com" > "${RUNTIME_DIR}/web.access"
+printf '%s\n' "${remote_listen}" > "${RUNTIME_DIR}/remote.listen"
+printf '%s\n' "${admin_password}" | "${BIN}" hash-password > "${AUTH_DIR}/password.bcrypt"
+chmod 600 "${AUTH_DIR}/password.bcrypt" "${RUNTIME_DIR}/app.port" "${RUNTIME_DIR}/access.origin" "${RUNTIME_DIR}/web.access" "${RUNTIME_DIR}/remote.listen"
+
+case "${origin_host}" in
+  *:*) san="DNS:${origin_host}" ;;
+  *[!0-9.]*) san="DNS:${origin_host}" ;;
+  *) san="IP:${origin_host}" ;;
+esac
+openssl req -x509 -newkey rsa:3072 -sha256 -days 825 -nodes \
+  -keyout "${TLS_DIR}/server.key" -out "${TLS_DIR}/server.crt" \
+  -subj "/CN=${origin_host}" -addext "subjectAltName=${san}"
+chmod 600 "${TLS_DIR}/server.key"
+chmod 644 "${TLS_DIR}/server.crt"
+exit 0
