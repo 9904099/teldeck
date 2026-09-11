@@ -22,17 +22,21 @@ remote_listen=${wizard_remote_listen:-}
 [ "${app_port}" = "18787" ]
 [ "${#admin_password}" -ge 12 ] && [ "${#admin_password}" -le 72 ]
 case "${admin_password}" in *$'\n'*|*$'\r'*) exit 1 ;; esac
-[ "${access_origin}" = "https://teldeck.example.com" ]
-origin_host=teldeck.example.com
+source "$(dirname "${BASH_SOURCE[0]}")/config_common"
+valid_origin "${access_origin}"
+frame_origin=${wizard_frame_origin:-${access_origin}}
+valid_origin "${frame_origin}"
+origin_host=${access_origin#https://}
+origin_host=${origin_host%%:*}
 if [ -n "${remote_listen}" ]; then
-  [ "${remote_listen}" = "203.0.113.2:18788" ]
+  [ "${remote_listen}" = "127.0.0.1:18788" ]
 fi
 
 umask 077
 mkdir -p "${AUTH_DIR}" "${TLS_DIR}" "${DATA_DIR}/accounts" "${DATA_DIR}/sessions" "${RUNTIME_DIR}"
 printf '%s\n' "${app_port}" > "${RUNTIME_DIR}/app.port"
 printf '%s\n' "${access_origin}" > "${RUNTIME_DIR}/access.origin"
-printf '%s\n%s\n' "${access_origin}" "https://nas.example.com" > "${RUNTIME_DIR}/web.access"
+printf '%s\n%s\n' "${access_origin}" "${frame_origin}" > "${RUNTIME_DIR}/web.access"
 printf '%s\n' "${remote_listen}" > "${RUNTIME_DIR}/remote.listen"
 printf '%s\n' "${admin_password}" | "${BIN}" hash-password > "${AUTH_DIR}/password.bcrypt"
 chmod 600 "${AUTH_DIR}/password.bcrypt" "${RUNTIME_DIR}/app.port" "${RUNTIME_DIR}/access.origin" "${RUNTIME_DIR}/web.access" "${RUNTIME_DIR}/remote.listen"
@@ -47,4 +51,5 @@ openssl req -x509 -newkey rsa:3072 -sha256 -days 825 -nodes \
   -subj "/CN=${origin_host}" -addext "subjectAltName=${san}"
 chmod 600 "${TLS_DIR}/server.key"
 chmod 644 "${TLS_DIR}/server.crt"
+write_desktop_redirect "${access_origin}"
 exit 0

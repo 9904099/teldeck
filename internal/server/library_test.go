@@ -181,8 +181,8 @@ func TestDownloadDirectoryCanBeCreatedSelectedAndUsedByQueue(t *testing.T) {
 	}
 }
 
-func TestQueueCreationWaitsForTargetDeletionLock(t *testing.T) {
-	h, cat, _, root := newLibraryTestApp(t, &fakeTelegram{})
+func TestQueueCreationRejectsHeldTargetDeletionLockAndCanRetry(t *testing.T) {
+	h, cat, q, root := newLibraryTestApp(t, &fakeTelegram{})
 	ctx := context.Background()
 	media := catalog.Media{AccountID: "a", ChatID: 7, MessageID: 9, FileName: "clip.mp4", MIMEType: "video/mp4", MediaType: "video", Size: 100, Date: time.Now().UTC(), LocationType: "document", FileID: 1}
 	if err := cat.UpsertMedia(ctx, []catalog.Media{media}); err != nil {
@@ -200,12 +200,20 @@ func TestQueueCreationWaitsForTargetDeletionLock(t *testing.T) {
 	}()
 	select {
 	case response := <-done:
+		if response.Code != http.StatusConflict {
+			unlock()
+			t.Fatalf("queue creation bypassed target lock: status=%d body=%s", response.Code, response.Body.String())
+		}
+	case <-time.After(time.Second):
 		unlock()
-		t.Fatalf("queue creation bypassed target lock: status=%d body=%s", response.Code, response.Body.String())
-	case <-time.After(50 * time.Millisecond):
+		<-done
+		t.Fatal("busy target blocked instead of rejecting")
 	}
 	unlock()
-	response := <-done
+	if tasks, err := q.List(ctx); err != nil || len(tasks) != 0 {
+		t.Fatalf("busy target inserted task: %+v %v", tasks, err)
+	}
+	response := requestJSON(t, h, http.MethodPost, "/api/accounts/a/chats/7/downloads", nil)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("queue status=%d body=%s", response.Code, response.Body.String())
 	}

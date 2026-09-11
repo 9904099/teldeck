@@ -42,18 +42,31 @@
         "type": "text",
         "field": "wizard_access_origin",
         "label": "管理入口 Origin",
-        "initValue": "https://teldeck.example.com",
+        "initValue": "",
         "rules": [
           {
             "required": true,
-            "message": "请输入完整 HTTPS Origin"
+            "message": "请输入实际 HTTPS Origin（无路径）"
           },
           {
-            "pattern": "^https://telegram\\.9904099\\.com$",
-            "message": "当前原生版本固定使用 https://teldeck.example.com"
+            "pattern": "^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$",
+            "message": "仅支持精确 HTTPS DNS/IPv4 Origin"
           }
         ],
-        "helpText": "必须与浏览器实际访问地址逐字符一致，用于登录同源校验；后端证书由 OpenResty 终止。"
+        "helpText": "填写浏览器实际使用的 HTTPS Origin，例如 https://nas.example.net:18787；安装生成对应自签证书，首次访问需核对并信任证书。"
+      },
+      {
+        "type": "text",
+        "field": "wizard_frame_origin",
+        "label": "飞牛桌面 HTTPS Origin",
+        "initValue": "",
+        "rules": [
+          {
+            "pattern": "^$|^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$",
+            "message": "请输入精确 HTTPS Origin"
+          }
+        ],
+        "helpText": "填写打开飞牛桌面的 HTTPS Origin（含实际端口），仅此入口可嵌入应用；留空使用管理入口 Origin。"
       },
       {
         "type": "password",
@@ -75,14 +88,14 @@
         "type": "text",
         "field": "wizard_remote_listen",
         "label": "GramVault 移动 API 监听",
-        "initValue": "203.0.113.2:18788",
+        "initValue": "",
         "rules": [
           {
-            "pattern": "^$|^10\\.126\\.126\\.2:18788$",
-            "message": "仅允许 203.0.113.2:18788，留空表示关闭"
+            "pattern": "^$|^127\\.0\\.0\\.1:18788$",
+            "message": "留空关闭，或本机回环 127.0.0.1:18788"
           }
         ],
-        "helpText": "默认只绑定飞牛 EasyTier 地址，不提供管理登录页。"
+        "helpText": "默认关闭；仅供本机受控客户端访问，不自动开放公网。"
       }
     ]
   }

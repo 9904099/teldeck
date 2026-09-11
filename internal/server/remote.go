@@ -47,7 +47,7 @@ func registerRemoteRoutes(mux *http.ServeMux, deps Dependencies) {
 		}
 		nodeName := strings.TrimSpace(deps.Info.NodeName)
 		if nodeName == "" {
-			nodeName = "Telegram Downloader"
+			nodeName = "Teldeck"
 		}
 		pairing, err := deps.Remote.CreatePairing(r.Context(), body.AccountID, state.UserID, nodeName, 5*time.Minute)
 		if err != nil {
@@ -248,16 +248,25 @@ func registerRemoteRoutes(mux *http.ServeMux, deps Dependencies) {
 			}
 			seenTasks[task.ID] = struct{}{}
 			seenTargets[target] = struct{}{}
+			if exists, err := downloadAlreadyQueued(r.Context(), deps.Queue, task); err != nil {
+				writeError(w, http.StatusConflict, err)
+				return
+			} else if exists {
+				continue
+			}
 			tasks = append(tasks, task)
 		}
-		unlocks := make([]func(), 0, len(tasks))
+		targets := make([]string, 0, len(tasks))
 		for _, task := range tasks {
-			unlocks = append(unlocks, downloadguard.Lock(task.TargetPath))
+			targets = append(targets, task.TargetPath)
+		}
+		unlockTargets, available := downloadguard.TryLockMany(targets)
+		if !available {
+			writeError(w, http.StatusConflict, fmt.Errorf("target file is busy; retry after its active download finishes"))
+			return
 		}
 		created, err := deps.Queue.AddBatch(r.Context(), tasks)
-		for i := len(unlocks) - 1; i >= 0; i-- {
-			unlocks[i]()
-		}
+		unlockTargets()
 		if err != nil {
 			writeError(w, http.StatusConflict, err)
 			return
@@ -330,7 +339,7 @@ func validateRemoteDownloadAction(action string, tasks []queue.Task) error {
 				return fmt.Errorf("completed task %q cannot be started", task.ID)
 			}
 		case "pause":
-			if task.Status != queue.StatusQueued && task.Status != queue.StatusRunning && task.Status != queue.StatusRetryWait && task.Status != queue.StatusPaused {
+			if task.Status != queue.StatusQueued && task.Status != queue.StatusRunning && task.Status != queue.StatusRetryWait && task.Status != queue.StatusNetworkWait && task.Status != queue.StatusPaused {
 				return fmt.Errorf("task %q cannot be paused from %s", task.ID, task.Status)
 			}
 		case "stop":
@@ -338,7 +347,7 @@ func validateRemoteDownloadAction(action string, tasks []queue.Task) error {
 				return fmt.Errorf("completed task %q cannot be stopped", task.ID)
 			}
 		case "delete":
-			if task.Status == queue.StatusRunning || task.Status == queue.StatusRetryWait {
+			if task.Status == queue.StatusRunning || task.Status == queue.StatusRetryWait || task.Status == queue.StatusNetworkWait {
 				return fmt.Errorf("task %q must be paused or stopped before deletion", task.ID)
 			}
 		default:
@@ -351,7 +360,7 @@ func validateRemoteDownloadAction(action string, tasks []queue.Task) error {
 func applyRemoteDownloadAction(ctx context.Context, scheduler Scheduler, action string, task queue.Task) error {
 	switch action {
 	case "start":
-		if task.Status == queue.StatusQueued || task.Status == queue.StatusRunning {
+		if task.Status == queue.StatusQueued || task.Status == queue.StatusRunning || task.Status == queue.StatusNetworkWait {
 			return nil
 		}
 		if task.Status == queue.StatusCanceled || task.Status == queue.StatusBlockedSourceChanged {
@@ -411,7 +420,7 @@ func deleteRemoteDownloads(ctx context.Context, deps Dependencies, accountID str
 	seenFiles := make(map[string]struct{}, len(tasks)*2)
 	for _, task := range tasks {
 		current, err := deps.Queue.Get(ctx, task.ID)
-		if err != nil || (accountID != "" && current.AccountID != accountID) || current.Status == queue.StatusRunning || current.Status == queue.StatusRetryWait {
+		if err != nil || (accountID != "" && current.AccountID != accountID) || current.Status == queue.StatusRunning || current.Status == queue.StatusRetryWait || current.Status == queue.StatusNetworkWait {
 			return fmt.Errorf("download task %q changed before deletion", task.ID)
 		}
 		for _, candidate := range []string{current.TargetPath, current.TempPath} {

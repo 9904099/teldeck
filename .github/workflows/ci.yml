@@ -42,6 +42,18 @@ jobs:
       - name: 构建
         run: go build -trimpath -o dist/teldeck ./cmd/teldeck
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: 前端交互合同
+        run: node --test tests/*_test.cjs
+
+      - name: fnOS 打包与安装升级合同
+        run: |
+          python3 tests/fnos_packaging_contract_test.py
+          python3 tests/fnos_public_install_test.py
+
       - name: 行尾守卫（打包脚本不得含 CRLF）
         run: |
           found=0
@@ -52,7 +64,7 @@ jobs:
             fi
             bash -n "$f" || { echo "syntax error: $f"; found=1; }
           done < <(find packaging/fnos/cmd packaging/fnos/app -type f \
-            \( -name 'main' -o -name '*_init' -o -name '*_callback' -o -name 'index.cgi' \))
+            \( -name 'main' -o -name '*_init' -o -name '*_callback' -o -name 'config_common' -o -name 'index.cgi' \))
           exit $found
 
   # fnOS 的 .fpk 打包依赖 fnpack（fnOS 专有工具），CI 上无法执行。

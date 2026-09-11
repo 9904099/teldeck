@@ -24,9 +24,11 @@ remote_listen=${wizard_remote_listen:-}
 case "${admin_password}" in *$'\n'*|*$'\r'*) fail "管理员密码必须是单行" ;; esac
 [ "${wizard_app_port:-}" = "18787" ] || fail "当前原生版本固定使用 18787"
 
-[ "${access_origin}" = "https://teldeck.example.com" ] || fail "管理入口必须是 https://teldeck.example.com"
+source "$(dirname "${BASH_SOURCE[0]}")/config_common"
+valid_origin "${access_origin}" || fail "管理入口必须是精确 HTTPS Origin（DNS 或 IPv4，可带端口，无路径）"
+valid_origin "${wizard_frame_origin:-${access_origin}}" || fail "桌面入口必须是精确 HTTPS Origin"
 
 if [ -n "${remote_listen}" ]; then
-  [ "${remote_listen}" = "203.0.113.2:18788" ] || fail "移动 API 仅允许绑定已登记的 EasyTier 地址 203.0.113.2:18788"
+  [ "${remote_listen}" = "127.0.0.1:18788" ] || fail "移动 API 仅允许本机回环 127.0.0.1:18788，留空关闭"
 fi
 exit 0

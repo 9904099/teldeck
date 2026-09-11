@@ -1,0 +1,32 @@
+#!/bin/bash
+# Shared validation for fnOS hooks. No credentials are stored here.
+valid_origin() {
+  local origin=$1 host port label octet
+  [[ "$origin" =~ ^https://([a-z0-9.-]+)(:([0-9]{1,5}))?$ ]] || return 1
+  host=${BASH_REMATCH[1]}; port=${BASH_REMATCH[3]}
+  [ ${#host} -le 253 ] || return 1
+  if [ -n "$port" ]; then
+    [[ "$port" != 0* && "$port" != 443 ]] && ((10#$port <= 65535)) || return 1
+  fi
+  if [[ "$host" =~ ^[0-9.]+$ ]]; then
+    [[ "$host" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+    local IFS=.
+    for octet in $host; do
+      [[ "$octet" =~ ^(0|[1-9][0-9]{0,2})$ ]] && ((10#$octet <= 255)) || return 1
+    done
+  else
+    [[ "$host" != .* && "$host" != *. && "$host" != *..* ]] || return 1
+    local IFS=.
+    for label in $host; do
+      [[ "$label" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] || return 1
+    done
+  fi
+}
+write_desktop_redirect() {
+  local origin=$1 target="${TRIM_APPDEST}/ui/index.cgi" tmp
+  valid_origin "$origin" || return 1
+  [ -d "${TRIM_APPDEST}/ui" ] && [ ! -L "$target" ] || return 1
+  tmp="${target}.tmp.$$"
+  printf '#!/bin/sh\nprintf "%%s\\r\\n" "Status: 200 OK" "Cache-Control: no-store" "Content-Type: text/html; charset=utf-8" ""\nprintf '\''%%s\\n'\'' '\''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Teldeck</title><h1>Teldeck</h1><p>请在新标签页登录。首次访问请先核对并信任自签证书。</p><p><a href="%s/" target="_blank" rel="noopener noreferrer">打开 Teldeck（新标签页）</a></p><p>也可复制地址：<code>%s/</code></p></html>'\''\n' "$origin" "$origin" > "$tmp" || return 1
+  chmod 755 "$tmp" && mv -f "$tmp" "$target"
+}

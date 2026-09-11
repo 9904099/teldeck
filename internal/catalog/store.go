@@ -115,6 +115,7 @@ CREATE TABLE IF NOT EXISTS media(account_id TEXT NOT NULL,chat_id INTEGER NOT NU
 CREATE TABLE IF NOT EXISTS messages(account_id TEXT NOT NULL,chat_id INTEGER NOT NULL,id INTEGER NOT NULL,topic_id INTEGER NOT NULL DEFAULT 0,sender_id INTEGER NOT NULL DEFAULT 0,sender_name TEXT NOT NULL DEFAULT '',text TEXT NOT NULL DEFAULT '',date TEXT NOT NULL,outgoing INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account_id,chat_id,id));
 CREATE TABLE IF NOT EXISTS topics(account_id TEXT NOT NULL,chat_id INTEGER NOT NULL,id INTEGER NOT NULL,title TEXT NOT NULL,closed INTEGER NOT NULL DEFAULT 0,pinned INTEGER NOT NULL DEFAULT 0,unread_count INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account_id,chat_id,id));
 CREATE INDEX IF NOT EXISTS messages_timeline_idx ON messages(account_id,chat_id,topic_id,date,id);
+CREATE INDEX IF NOT EXISTS messages_chat_timeline_idx ON messages(account_id,chat_id,date,id);
 CREATE INDEX IF NOT EXISTS media_filter_idx ON media(account_id,chat_id,media_type,date,size);
 CREATE INDEX IF NOT EXISTS media_preview_idx ON media(account_id,chat_id,date,message_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS media_fts USING fts5(account_id UNINDEXED, chat_id UNINDEXED, message_id UNINDEXED, file_name, caption, tokenize='unicode61');
@@ -219,23 +220,49 @@ func (s *Store) UpsertMedia(ctx context.Context, items []Media) error {
 		}
 	}
 	items = deduped
-	placeholders := make([]string, len(items))
+	// Reserve the WAL writer before reading old text. A deferred read snapshot
+	// cannot upgrade after another Store commits (SQLITE_BUSY_SNAPSHOT), even
+	// with busy_timeout. This zero-row write acquires the reservation without
+	// modifying data or FTS, and lets busy_timeout handle competing writers.
+	if len(items) > 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE media SET message_id=message_id WHERE 0`); err != nil {
+			return err
+		}
+	}
+	currentText, err := tx.PrepareContext(ctx, `SELECT file_name,caption FROM media WHERE account_id=? AND chat_id=? AND message_id=?`)
+	if err != nil {
+		return err
+	}
+	defer currentText.Close()
+	changedText := make([]bool, len(items))
+	placeholders := make([]string, 0, len(items))
 	deleteArgs := make([]any, 0, len(items)*3)
 	for i, m := range items {
-		placeholders[i] = "(?,?,?)"
-		deleteArgs = append(deleteArgs, m.AccountID, m.ChatID, m.MessageID)
+		var fileName, caption string
+		err := currentText.QueryRowContext(ctx, m.AccountID, m.ChatID, m.MessageID).Scan(&fileName, &caption)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		changedText[i] = err == sql.ErrNoRows || fileName != m.FileName || caption != m.Caption
+		if changedText[i] {
+			placeholders = append(placeholders, "(?,?,?)")
+			deleteArgs = append(deleteArgs, m.AccountID, m.ChatID, m.MessageID)
+		}
 	}
+	// Keep one FTS scan for the changed subset; source refreshes need no FTS writes.
 	if len(placeholders) > 0 {
 		if _, err = tx.ExecContext(ctx, `DELETE FROM media_fts WHERE (account_id,chat_id,message_id) IN (`+strings.Join(placeholders, ",")+`)`, deleteArgs...); err != nil {
 			return err
 		}
 	}
-	for _, m := range items {
+	for i, m := range items {
 		if _, err = stmt.ExecContext(ctx, m.AccountID, m.ChatID, m.MessageID, m.TopicID, m.SenderID, m.FileName, m.Caption, m.MIMEType, m.MediaType, m.Size, m.Date.UTC().Format(time.RFC3339Nano), m.LocationType, m.FileID, m.AccessHash, m.FileReference, m.ThumbSize, m.DCID); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO media_fts(account_id,chat_id,message_id,file_name,caption) VALUES(?,?,?,?,?)`, m.AccountID, m.ChatID, m.MessageID, m.FileName, m.Caption); err != nil {
-			return err
+		if changedText[i] {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO media_fts(account_id,chat_id,message_id,file_name,caption) VALUES(?,?,?,?,?)`, m.AccountID, m.ChatID, m.MessageID, m.FileName, m.Caption); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()
@@ -334,15 +361,34 @@ func (s *Store) ListMessages(ctx context.Context, q MessageQuery) ([]Message, in
 	if err := rows.Close(); err != nil {
 		return nil, 0, err
 	}
-	for i := range items {
-		media, err := s.GetMedia(ctx, items[i].AccountID, items[i].ChatID, items[i].ID)
-		if err == nil {
-			items[i].Media = &media
-		} else if err != sql.ErrNoRows {
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if len(items) == 0 {
+		return items, total, nil
+	}
+	placeholders := make([]string, len(items))
+	mediaArgs := make([]any, 0, len(items)+2)
+	mediaArgs = append(mediaArgs, q.AccountID, q.ChatID)
+	messageIndex := make(map[int64]int, len(items))
+	for i, item := range items {
+		placeholders[i] = "?"
+		mediaArgs = append(mediaArgs, item.ID)
+		messageIndex[item.ID] = i
+	}
+	mediaRows, err := s.db.QueryContext(ctx, "SELECT "+mediaColumns+" FROM media WHERE account_id=? AND chat_id=? AND message_id IN ("+strings.Join(placeholders, ",")+")", mediaArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer mediaRows.Close()
+	for mediaRows.Next() {
+		media, err := scanMedia(mediaRows)
+		if err != nil {
 			return nil, 0, err
 		}
+		items[messageIndex[media.MessageID]].Media = &media
 	}
-	return items, total, nil
+	return items, total, mediaRows.Err()
 }
 
 func buildMediaWhere(q MediaQuery) (string, []any) {

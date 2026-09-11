@@ -47,7 +47,7 @@ class FnosPackagingContract(unittest.TestCase):
         manifest = (PKG / "manifest").read_text()
         expected = {
             "appname": "Teldeck",
-            "display_name": "Telegram Downloader",
+            "display_name": "Teldeck",
             "source": "thirdparty",
             "platform": "x86",
             "desktop_uidir": "ui",
@@ -76,15 +76,12 @@ class FnosPackagingContract(unittest.TestCase):
         self.assertEqual(share["permission"]["rw"], ["Teldeck"])
         self.assertEqual(resource["api-scope"], ["trim.file.sharedAccess"])
 
-    def test_fnos_picker_uses_pinned_local_sdk(self):
-        sdk = ROOT / "internal/server/web/trim-app-sdk.js"
-        self.assertEqual(
-            hashlib.sha256(sdk.read_bytes()).hexdigest(),
-            "681cf705a0c846362adb567ad2ea155d86cb8e9e92c88e465d682f221ab366b7",
-        )
+    def test_unlicensed_sdk_is_not_distributed_or_loaded(self):
+        self.assertFalse((ROOT / "internal/server/web/trim-app-sdk.js").exists())
         integration = (ROOT / "internal/server/web/fnos.js").read_text()
-        self.assertIn("pickSharedFile", integration)
-        self.assertIn("isStandaloneWeb", integration)
+        self.assertNotIn("import ", integration)
+        self.assertNotIn("pickSharedFile", integration)
+        self.assertIn("应用中心", integration)
         self.assertNotIn("TRIM_API_TOKEN", integration)
 
     def test_ui_uses_same_origin_cgi_redirect(self):
@@ -95,8 +92,8 @@ class FnosPackagingContract(unittest.TestCase):
         self.assertEqual(entry["url"], "/cgi/ThirdParty/Teldeck/index.cgi")
         self.assertFalse(entry["allUsers"])
         cgi = (PKG / "app/ui/index.cgi").read_text()
-        self.assertIn("Status: 302 Found", cgi)
-        self.assertIn("Location: https://teldeck.example.com/", cgi)
+        self.assertIn("Status: 503 Service Unavailable", cgi)
+        self.assertNotIn("Location:", cgi)
 
     def test_install_requires_non_default_password_and_exact_origin(self):
         wizard = json.loads((PKG / "wizard/install").read_text())
@@ -109,7 +106,7 @@ class FnosPackagingContract(unittest.TestCase):
         self.assertEqual(by_field["wizard_app_port"]["initValue"], "18787")
         self.assertEqual(
             by_field["wizard_access_origin"]["initValue"],
-            "https://teldeck.example.com",
+            "",
         )
 
     def test_lifecycle_has_safe_native_contract(self):
@@ -203,7 +200,7 @@ class FnosPackagingContract(unittest.TestCase):
             "wizard_app_port": "18787",
             "wizard_access_origin": "https://teldeck.example.com",
             "wizard_admin_password": "valid-password-2026",
-            "wizard_remote_listen": "203.0.113.2:18788",
+            "wizard_remote_listen": "",
         }
         cases = [
             {"wizard_access_origin": "https://host/path:18787"},
@@ -215,9 +212,9 @@ class FnosPackagingContract(unittest.TestCase):
             {"wizard_remote_listen": "0.0.0.0:18788"},
             {"wizard_remote_listen": "localhost:18788"},
             {"wizard_remote_listen": "203.0.113.2:99999"},
-            {"wizard_remote_listen": "127.0.0.1:18788"},
+            {"wizard_remote_listen": "127.0.0.1:18789"},
             {"wizard_remote_listen": "remote.example:18788"},
-            {"wizard_remote_listen": "203.0.113.3:18788"},
+            {"wizard_remote_listen": "192.0.2.2:18788"},  # different, unapproved address
             {"wizard_admin_password": "中" * 25},
         ]
         for changes in cases:
@@ -232,15 +229,14 @@ class FnosPackagingContract(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 1)
 
-    def test_upgrade_switches_exact_public_origin_and_frame_ancestor(self):
+    def test_upgrade_preserves_exact_public_origin_and_frame_ancestor(self):
         text = (PKG / "cmd/upgrade_callback").read_text()
-        self.assertIn("https://teldeck.example.com", text)
-        self.assertIn("https://nas.example.com", text)
+        self.assertNotIn("https://teldeck.example.com", text)
+        self.assertNotIn("https://nas.example.com", text)
         lifecycle = (PKG / "cmd/main").read_text()
         self.assertIn("web.access", lifecycle)
         self.assertIn("--frame-ancestor", lifecycle)
-        self.assertIn("web.access.tmp", text)
-        self.assertIn('mv -f "${web_access_tmp}" "${web_access}"', text)
+        self.assertIn('write_desktop_redirect "${access_origin}"', text)
 
     def test_upgrade_callback_restores_persistent_permissions_changed_by_fnos(self):
         text = (PKG / "cmd/upgrade_callback").read_text()

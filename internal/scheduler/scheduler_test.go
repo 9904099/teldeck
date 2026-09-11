@@ -116,7 +116,7 @@ func TestPauseThenResumePreservesTaskAndCompletes(t *testing.T) {
 	if err := s.Add(ctx, task); err != nil {
 		t.Fatal(err)
 	}
-	sch := New(s, slowResolver{release}, Options{MaxConcurrent: 1, ChunkSize: 1})
+	sch := New(s, slowResolver{release}, Options{MaxConcurrent: 1, ChunkSize: 1, RetryLimit: 2, RetryBaseDelay: time.Millisecond})
 	go sch.Run(ctx)
 	deadline := time.Now().Add(time.Second)
 	for {
@@ -228,7 +228,7 @@ func TestSchedulerShutdownReturnsRunningTaskToQueue(t *testing.T) {
 	if err := s.Add(ctx, queue.Task{ID: "shutdown", FileName: "shutdown", TargetPath: filepath.Join(dir, "shutdown"), TempPath: filepath.Join(dir, "shutdown.part"), ExpectedSize: 1, Status: queue.StatusQueued}); err != nil {
 		t.Fatal(err)
 	}
-	sch := New(s, cancelResolver{}, Options{MaxConcurrent: 1, ChunkSize: 1})
+	sch := New(s, cancelResolver{}, Options{MaxConcurrent: 1, ChunkSize: 1, RetryLimit: 2, RetryBaseDelay: time.Millisecond})
 	done := make(chan struct{})
 	go func() { sch.Run(ctx); close(done) }()
 	deadline := time.Now().Add(time.Second)
@@ -249,7 +249,7 @@ func TestSchedulerShutdownReturnsRunningTaskToQueue(t *testing.T) {
 		t.Fatal("scheduler did not stop")
 	}
 	got, _ := s.Get(context.Background(), "shutdown")
-	if got.Status != queue.StatusQueued {
-		t.Fatalf("status=%s", got.Status)
+	if got.Status != queue.StatusQueued || got.RetryCount != 0 {
+		t.Fatalf("status=%s retry_count=%d", got.Status, got.RetryCount)
 	}
 }

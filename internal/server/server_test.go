@@ -58,14 +58,14 @@ func TestDashboardIsProductShellWithoutFabricatedTelegramData(t *testing.T) {
 		`data-go="conversation"`, `data-go="media"`, `data-go="downloads"`, `data-go="devices"`, `data-go="settings"`,
 		// 五个视图容器，同一时刻只有一个 .active
 		`id="view-conversation"`, `id="view-media"`, `id="view-downloads"`, `id="view-devices"`, `id="view-settings"`,
-		// 设置页：已有账号的代理编辑入口（1.2.1 反馈：新建后无法改代理）
-		`id="proxy-form"`, `id="proxy-account"`, `id="proxy-edit-url"`,
-		"Telegram Downloader", "已下载文件", "/api/downloads", "account-form", "chat-search", "conversation-tab", "conversation-timeline", "media-tab", "media-table", "select-matching", "queue-selected", "download-list", "change-download-directory", "download-directory-summary", "new-directory-name", "create-directory-here", "delete-directory-here", "directory-dialog", "download-file-list", "select-all-files", "invert-file-selection", "delete-selected-files", "media-preview", "preview-content", "proxy-url", "qr-panel", "phone-form", "code-form", "topic-filter"} {
+		// 设置页：应用级代理不依赖任何账号
+		`id="proxy-form"`, `id="proxy-status"`, `id="proxy-edit-url"`, "应用代理", "所有账号", "应用代理文件",
+		"Teldeck", "已下载文件", "/api/downloads", "account-form", "chat-search", "conversation-tab", "conversation-timeline", "media-tab", "media-table", "select-matching", "queue-selected", "download-list", "change-download-directory", "download-directory-summary", "new-directory-name", "create-directory-here", "delete-directory-here", "directory-dialog", "download-file-list", "select-all-files", "invert-file-selection", "delete-selected-files", "media-preview", "preview-content", "qr-panel", "phone-form", "code-form", "topic-filter"} {
 		if !strings.Contains(body, required) {
 			t.Fatalf("dashboard missing %q", required)
 		}
 	}
-	for _, forbidden := range []string{"示例频道", "demo media", "fake", "将在下一开发切片", "尚未接入"} {
+	for _, forbidden := range []string{"示例频道", "demo media", "fake", "将在下一开发切片", "尚未接入", "proxy-account", `id="proxy-url"`, `name="proxy_url"`, "账号代理", "0600 账号文件"} {
 		if strings.Contains(strings.ToLower(body), strings.ToLower(forbidden)) {
 			t.Fatalf("dashboard contains fabricated marker %q", forbidden)
 		}
@@ -105,9 +105,9 @@ func TestDashboardAvoidsUnchangedPollingAndCheckboxFullRenders(t *testing.T) {
 		"downloadSignature",
 		"async function loadDownloads(force=false)",
 		"if(!force&&signature===state.downloadSignature)",
-		"if(document.hidden)return",
-		"const fragment=document.createDocumentFragment()",
-		"body.replaceChildren(fragment)",
+		"if(document.hidden||globalPollBusy)return",
+		"function reconcileRows(",
+		"list.insertBefore(entry.node,at||null)",
 		"renderDownloadSelectionSummary()",
 		"updateDownloadProgress()",
 		"download-progress-label",
@@ -205,7 +205,8 @@ func TestConversationResponsesCannotOverwriteNewlySelectedChat(t *testing.T) {
 		"connectConversation({id:chatID},selection)",
 		"client_id:conversationClient,selection:String(selection)",
 		"state.connectionRetry=Math.min(state.connectionRetry+1,5)",
-		"await Promise.all([loadTopics(),loadMedia(),loadConversation()]);if(selection!==state.selection)return",
+		"await loadVisibleConversation()",
+		"if(!conversationVisible()||selection!==state.selection)return",
 		"topicRequest:0,mediaRequest:0,messageRequest:0",
 		"const request=++state.topicRequest",
 		"const request=++state.mediaRequest",
@@ -394,7 +395,7 @@ func TestDesignDraftShellProvidesFiveViewsAndGlobalSearch(t *testing.T) {
 	// 视图路由：VIEWS 白名单 + go() 收敛，禁止各视图自行切换。
 	for _, marker := range []string{
 		`const VIEWS=['conversation','media','downloads','devices','settings']`,
-		`function go(v)`,
+		`function go(v,refresh=true)`,
 		`aria-current`,
 	} {
 		if !strings.Contains(js, marker) {
@@ -483,9 +484,9 @@ func TestDownloadDirectoryDialogAndManagerRespectNarrowFnosWindow(t *testing.T) 
 		`.filters{grid-template-columns:minmax(0,1fr) 95px}`,
 		`.filters #chat-archive{grid-column:1/-1}`,
 		`.device-item>button{flex:0 0 auto;white-space:nowrap}`,
-		`href="/app.css?v=1.2.2"`,
+		`href="/app.css?v=1.1.0"`,
 		`href="/library.css?v=1.2.2"`,
-		`src="/app.js?v=1.2.2"`,
+		`src="/app.js?v=1.1.0"`,
 	} {
 		if !strings.Contains(content, marker) {
 			t.Fatalf("fnOS narrow-window directory layout contract missing %q", marker)
@@ -542,12 +543,12 @@ func TestModernTelegramThemeKeepsAccessibleDenseLayout(t *testing.T) {
 		`.status{width:100%;flex-direction:row;align-items:center;flex-wrap:wrap}`,
 		`.status #logout{margin-left:auto}`,
 		`main{grid-template-columns:1fr;gap:10px;padding:10px}`,
-		`href="/app.css?v=1.2.2"`,
+		`href="/app.css?v=1.1.0"`,
 		`href="/conversation.css?v=1.2.2"`,
 		`href="/library.css?v=1.2.2"`,
 		`href="/devices.css?v=1.2.2"`,
-		`src="/fnos.js?v=1.2.2"`,
-		`src="/app.js?v=1.2.2"`,
+		`src="/fnos.js?v=1.1.0"`,
+		`src="/app.js?v=1.1.0"`,
 	} {
 		if !strings.Contains(content, marker) {
 			t.Fatalf("modern Telegram theme contract missing %q", marker)

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/9904099/teldeck/internal/account"
@@ -42,92 +43,162 @@ type State struct {
 }
 
 type Service struct {
-	ctx      context.Context
-	accounts *account.Store
-	catalog  *catalog.Store
-	dataDir  string
-	mu       sync.Mutex
-	runners  map[string]*runner
+	ctx                 context.Context
+	accounts            *account.Store
+	catalog             *catalog.Store
+	dataDir             string
+	mu                  sync.Mutex
+	runners             map[string]*runner
+	appMu               sync.Mutex // lock order: application lifecycle -> runners -> runner state
+	proxy               proxySettings
+	proxyErr            error
+	resumeAccounts      map[string]bool
+	startupPending      map[string]bool
+	invalidateDownloads func(context.Context, string) error
+	generation          uint64
+	// attempt is an internal transport fault-injection seam; nil uses gotd.
+	attempt func(*runner) error
 }
 
 type runner struct {
-	credentials account.Credentials
-	client      *telegram.Client
-	raw         *tg.Client
-	runCtx      context.Context
-	cancel      context.CancelFunc
-	loggedIn    qrlogin.LoggedIn
-	ready       chan struct{}
-	readyOnce   sync.Once
-	mu          sync.RWMutex
-	state       State
-	qrRunning   bool
-	phone       string
-	codeHash    string
+	credentials     account.Credentials
+	client          *telegram.Client
+	raw             *tg.Client
+	runCtx          context.Context
+	cancel          context.CancelFunc
+	clientCtx       context.Context
+	done            chan struct{}
+	loggedIn        qrlogin.LoggedIn
+	ready           chan struct{}
+	readyOnce       sync.Once
+	mu              sync.RWMutex
+	state           State
+	qrRunning       bool
+	proxyHealth     proxyHealth
+	phone           string
+	codeHash        string
+	attempt         func(*runner) error
+	generation      uint64
+	events          chan string
+	supervisedDone  chan struct{}
+	replaced        chan struct{}
+	suppressDone    chan struct{}
+	suppressed      atomic.Bool
+	terminalFailure atomic.Uint32
+	exitReason      string
+	retryDelay      time.Duration
+	retryAfter      time.Time
 }
 
 func NewService(ctx context.Context, accounts *account.Store, catalogStore *catalog.Store, dataDir string) *Service {
-	return &Service{ctx: ctx, accounts: accounts, catalog: catalogStore, dataDir: dataDir, runners: map[string]*runner{}}
-}
-
-func (s *Service) Accounts() ([]account.Public, error)     { return s.accounts.List() }
-func (s *Service) SaveAccount(c account.Credentials) error { return s.accounts.Save(c) }
-
-// UpdateProxy 修改已有账号的代理地址并立即生效：已有连接会被停止，
-// 下一次 Start 会用新凭据重建连接（前端保存代理后自动重新 Start）。
-// proxyURL 为空表示清除代理、恢复直连。
-func (s *Service) UpdateProxy(id, proxyURL string) (account.Public, error) {
-	credentials, err := s.accounts.Load(id)
-	if err != nil {
-		return account.Public{}, err
-	}
-	proxyURL = strings.TrimSpace(proxyURL)
-	if proxyURL != "" {
-		// 复用建连时的同一套解析逻辑，提前拦下非法 scheme / 缺 host 的地址。
-		if _, err := netproxy.DialFunc(proxyURL); err != nil {
-			return account.Public{}, fmt.Errorf("proxy URL: %w", err)
+	s := &Service{ctx: ctx, accounts: accounts, catalog: catalogStore, dataDir: dataDir, runners: map[string]*runner{}}
+	s.proxyErr = s.initApplicationProxy()
+	s.startupPending = map[string]bool{}
+	if restored, err := accounts.List(); err == nil {
+		for _, a := range restored {
+			s.startupPending[a.ID] = true
 		}
 	}
-	credentials.ProxyURL = proxyURL
-	if err := s.accounts.Save(credentials); err != nil {
-		return account.Public{}, err
+	return s
+}
+
+func (s *Service) Accounts() ([]account.Public, error) { return s.accounts.List() }
+func (s *Service) SaveAccount(c account.Credentials) error {
+	unlock := s.lockAccount(c.ID)
+	defer unlock()
+	if old, err := s.accounts.Load(c.ID); err == nil {
+		c.Proxies, c.ActiveProxyID, c.ProxyURL = old.Proxies, old.ActiveProxyID, old.ProxyURL
+		c.Disconnected = old.Disconnected
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
-	s.mu.Lock()
-	r := s.runners[id]
-	delete(s.runners, id)
-	s.mu.Unlock()
-	// 与 Logout 相同的停止模式：旧 runner 退出后 Start 会创建新 runner。
-	if r != nil && r.cancel != nil {
-		r.cancel()
+	// Account proxy input is retired; existing legacy fields are preserved only.
+	if _, err := s.accounts.Load(c.ID); errors.Is(err, os.ErrNotExist) {
+		c.ProxyURL, c.ActiveProxyID, c.Proxies, c.Disconnected = "", "", nil, false
 	}
-	return credentials.Public(), nil
+	return s.accounts.Save(c)
+}
+
+// UpdateProxy is retired: old clients must not mutate global policy.
+func (s *Service) UpdateProxy(id, proxyURL string) (account.Public, error) {
+	return account.Public{}, fmt.Errorf("account proxy API retired; use application proxies")
 }
 
 func (s *Service) Start(ctx context.Context, id string) (State, error) {
-	s.mu.Lock()
-	r := s.runners[id]
-	if r == nil {
-		credentials, err := s.accounts.Load(id)
-		if err != nil {
-			s.mu.Unlock()
-			return State{}, err
-		}
-		created, err := s.newRunner(credentials)
-		if err != nil {
-			s.mu.Unlock()
-			return State{}, err
-		}
-		r = created
-		s.runners[id] = r
-		go r.run(s.ctx)
+	if err := ctx.Err(); err != nil {
+		return State{}, err
 	}
-	s.mu.Unlock()
+	unlock := s.lockAccount(id)
+	if err := ctx.Err(); err != nil {
+		unlock()
+		return State{}, err
+	}
+	r, err := s.startRunner(id)
+	unlock()
+	if err != nil {
+		return State{}, err
+	}
 	select {
 	case <-ctx.Done():
 		return State{}, ctx.Err()
 	case <-r.ready:
 		return r.snapshot(), nil
 	}
+}
+
+// Caller holds the per-account lifecycle lock.
+func (s *Service) startRunner(id string) (*runner, error) {
+	// Caller owns appMu; even a permanent startup failure ends startup waiting.
+	defer delete(s.startupPending, id)
+	if err := s.ctx.Err(); err != nil {
+		return nil, err
+	}
+	credentials, err := s.accounts.Load(id)
+	if err != nil {
+		return nil, err
+	}
+	if s.proxyBlocked() {
+		// Start already validated the request context and account. Preserve its
+		// intent while the app route is disabled, including startup after reboot.
+		if s.proxyErr == nil {
+			if s.resumeAccounts == nil {
+				s.resumeAccounts = map[string]bool{}
+			}
+			s.resumeAccounts[id] = true
+		}
+		return nil, fmt.Errorf("应用出站已禁用或需迁移，请在应用代理设置选择连接")
+	}
+	s.mu.Lock()
+	r := s.runners[id]
+	if r != nil && (r.suppressed.Load() || r.terminal() || (r.exited() && time.Now().Before(r.retryAfter))) {
+		s.mu.Unlock()
+		return r, nil
+	}
+	if r == nil || r.exited() {
+		credentials.ProxyURL = s.applicationProxyURL()
+		credentials.ActiveProxyID = s.proxy.ActiveProxyID
+		credentials.Disconnected = false
+		created, err := s.newRunner(credentials)
+		if err != nil {
+			s.mu.Unlock()
+			return nil, err
+		}
+		created.retryDelay = retryDelay(0)
+		if r != nil {
+			created.retryDelay = retryDelay(r.retryDelay)
+		}
+		s.generation++
+		created.generation = s.generation
+		if r != nil && r.replaced != nil {
+			close(r.replaced)
+		}
+		r = created
+		s.runners[id] = r
+		go r.run()
+		go s.supervise(id, r)
+	}
+	s.mu.Unlock()
+	return r, nil
 }
 
 func (s *Service) newRunner(credentials account.Credentials) (*runner, error) {
@@ -152,20 +223,62 @@ func (s *Service) newRunner(credentials account.Credentials) (*runner, error) {
 	if err := os.Chmod(sessionPath, 0o600); err != nil {
 		return nil, err
 	}
-	r := &runner{credentials: credentials, loggedIn: loggedIn, ready: make(chan struct{}), state: State{AccountID: credentials.ID, Status: "connecting"}}
-	r.client = telegram.NewClient(credentials.APIID, credentials.APIHash, telegram.Options{SessionStorage: &session.FileStorage{Path: sessionPath}, UpdateHandler: dispatcher, Resolver: dcs.Plain(dcs.PlainOptions{Dial: dcs.DialFunc(dial)})})
+	r := &runner{replaced: make(chan struct{}), events: make(chan string, 1), supervisedDone: make(chan struct{}), suppressDone: make(chan struct{}), attempt: s.attempt, credentials: credentials, loggedIn: loggedIn, ready: make(chan struct{}), state: State{AccountID: credentials.ID, Status: "connecting"}}
+	r.clientCtx, r.cancel = context.WithCancel(s.ctx)
+	r.done = make(chan struct{})
+	r.client = telegram.NewClient(credentials.APIID, credentials.APIHash, telegram.Options{OnDead: r.onDead, SessionStorage: &session.FileStorage{Path: sessionPath}, UpdateHandler: dispatcher, Resolver: dcs.Plain(dcs.PlainOptions{Dial: dcs.DialFunc(dial)})})
 	return r, nil
 }
 
-func (r *runner) run(parent context.Context) {
-	ctx, cancel := context.WithCancel(parent)
-	r.cancel = cancel
-	err := r.client.Run(ctx, func(runCtx context.Context) error {
+func (r *runner) run() {
+	defer close(r.done)
+	defer r.cancel()
+	attempt := r.attempt
+	if attempt == nil {
+		attempt = (*runner).runTelegram
+	}
+	started := time.Now()
+	err := attempt(r)
+	reason := connectionReason(err)
+	if r.clientCtx.Err() != nil {
+		reason = "lifecycle_cancellation"
+	}
+	r.exitReason = reason
+	if reason == "authorization_invalid" {
+		r.terminalFailure.Store(1)
+	}
+	if reason == "key_fingerprint_invalid" {
+		r.terminalFailure.Store(2)
+	}
+	r.setState(func(s *State) {
+		s.Error = reason
+		s.Status = "reconnecting"
+		s.QRURL = ""
+		s.QRExpires = time.Time{}
+		if r.clientCtx.Err() != nil {
+			s.Status = "stopped"
+			s.Error = "lifecycle_cancellation"
+		}
+		if reason == "authorization_invalid" {
+			s.Status = "auth_required"
+		}
+		if reason == "key_fingerprint_invalid" {
+			s.Status = "configuration_error"
+		}
+	})
+	if time.Since(started) >= time.Minute {
+		r.retryDelay = time.Second
+	}
+	r.retryAfter = time.Now().Add(r.retryDelay)
+	r.readyOnce.Do(func() { close(r.ready) })
+}
+
+func (r *runner) runTelegram() error {
+	return r.client.Run(r.clientCtx, func(runCtx context.Context) error {
 		r.mu.Lock()
 		r.runCtx = runCtx
 		r.raw = r.client.API()
 		r.mu.Unlock()
-		r.readyOnce.Do(func() { close(r.ready) })
 		status, err := r.client.Auth().Status(runCtx)
 		if err != nil {
 			return err
@@ -175,17 +288,42 @@ func (r *runner) run(parent context.Context) {
 		} else {
 			r.setState(func(s *State) { s.Status = "awaiting_qr"; s.Error = "" })
 		}
+		r.readyOnce.Do(func() { close(r.ready) })
 		<-runCtx.Done()
 		return runCtx.Err()
 	})
-	r.readyOnce.Do(func() { close(r.ready) })
-	if err != nil && !errors.Is(err, context.Canceled) {
-		r.setState(func(s *State) { s.Status = "error"; s.Error = sanitizeError(err) })
+}
+
+// Only Run completion permits a new session owner. Internal reconnects and
+// canceled-but-still-stopping runners must keep their existing owner.
+func (r *runner) exited() bool {
+	select {
+	case <-r.done:
+		return true
+	default:
+		return false
 	}
 }
 
 func (r *runner) setState(change func(*State)) { r.mu.Lock(); defer r.mu.Unlock(); change(&r.state) }
-func (r *runner) snapshot() State              { r.mu.RLock(); defer r.mu.RUnlock(); return r.state }
+func (r *runner) snapshot() State {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	state := r.state
+	switch r.terminalFailure.Load() {
+	case 1:
+		state.Status = "auth_required"
+		state.Error = "authorization_invalid"
+	case 2:
+		state.Status = "configuration_error"
+		state.Error = "key_fingerprint_invalid"
+	}
+	if r.terminal() {
+		state.QRURL = ""
+		state.QRExpires = time.Time{}
+	}
+	return state
+}
 func (r *runner) setQRToken(url string, expires time.Time) {
 	r.setState(func(s *State) {
 		if s.Status != "waiting_scan" {
@@ -210,6 +348,11 @@ func (r *runner) setAuthorized(user *tg.User) {
 }
 
 func (s *Service) Status(id string) State {
+	unlock := s.lockAccount(id)
+	defer unlock()
+	if s.proxyBlocked() {
+		return State{AccountID: id, Status: "disconnected"}
+	}
 	s.mu.Lock()
 	r := s.runners[id]
 	s.mu.Unlock()
@@ -219,13 +362,54 @@ func (s *Service) Status(id string) State {
 	return r.snapshot()
 }
 
-func (s *Service) StartQR(ctx context.Context, id string) (State, error) {
-	if _, err := s.Start(ctx, id); err != nil {
-		return State{}, err
+// startLoginRunner retains the exact owner whose readiness was observed. Never
+// look up a new owner after Start: logout may remove it and supervision may
+// install an unready generation. No lifecycle lock is held across a wait/RPC.
+func (s *Service) startLoginRunner(ctx context.Context, id string) (*runner, context.Context, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	s.appMu.Lock()
+	if err := ctx.Err(); err != nil {
+		s.appMu.Unlock()
+		return nil, nil, err
+	}
+	r, err := s.startRunner(id)
+	s.appMu.Unlock()
+	if err != nil {
+		return nil, nil, err
+	}
+	select {
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	case <-s.ctx.Done():
+		return nil, nil, s.ctx.Err()
+	case <-r.suppressDone:
+		return nil, nil, fmt.Errorf("account connection changed")
+	case <-r.ready:
+	}
+	s.appMu.Lock()
+	defer s.appMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
 	}
 	s.mu.Lock()
-	r := s.runners[id]
+	current := s.runners[id]
 	s.mu.Unlock()
+	r.mu.RLock()
+	runCtx := r.runCtx
+	r.mu.RUnlock()
+	if s.ctx.Err() != nil || s.proxyBlocked() || current != r || r.suppressed.Load() || r.terminal() || r.exited() || runCtx == nil || runCtx.Err() != nil {
+		return nil, nil, fmt.Errorf("account connection changed")
+	}
+	return r, runCtx, nil
+}
+
+func (s *Service) StartQR(ctx context.Context, id string) (State, error) {
+	r, runCtx, err := s.startLoginRunner(ctx, id)
+	if err != nil {
+		return State{}, err
+	}
 	r.mu.Lock()
 	if r.qrRunning {
 		state := r.state
@@ -233,7 +417,6 @@ func (s *Service) StartQR(ctx context.Context, id string) (State, error) {
 		return state, nil
 	}
 	r.qrRunning = true
-	runCtx := r.runCtx
 	r.state.Status = "waiting_scan"
 	r.state.Error = ""
 	r.mu.Unlock()
@@ -266,15 +449,27 @@ func (s *Service) StartPhone(ctx context.Context, id, phone string) (State, erro
 	if !validPhone(phone) {
 		return State{}, fmt.Errorf("phone must use international format, for example +8613800000000")
 	}
-	if _, err := s.Start(ctx, id); err != nil {
+	r, runCtx, err := s.startLoginRunner(ctx, id)
+	if err != nil {
 		return State{}, err
 	}
-	s.mu.Lock()
-	r := s.runners[id]
-	s.mu.Unlock()
-	sent, err := r.client.Auth().SendCode(ctx, phone, auth.SendCodeOptions{})
+	// Either request cancellation or owner shutdown cancels this RPC, without
+	// giving the request ownership of the live Run.
+	requestCtx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(runCtx, cancel)
+	defer stop()
+	defer cancel()
+	sent, err := r.client.Auth().SendCode(requestCtx, phone, auth.SendCodeOptions{})
 	if err != nil {
 		return State{}, fmt.Errorf("send authentication code failed")
+	}
+	s.appMu.Lock()
+	defer s.appMu.Unlock()
+	s.mu.Lock()
+	current := s.runners[id]
+	s.mu.Unlock()
+	if current != r || r.suppressed.Load() || r.terminal() || r.exited() || runCtx.Err() != nil || ctx.Err() != nil {
+		return State{}, fmt.Errorf("account connection changed")
 	}
 	switch v := sent.(type) {
 	case *tg.AuthSentCode:
@@ -360,23 +555,34 @@ func (s *Service) SubmitPassword(ctx context.Context, id, password string) (Stat
 }
 
 func (s *Service) Logout(ctx context.Context, id string) error {
+	unlock := s.lockAccount(id)
+	defer unlock()
+	if err := s.withdrawDownloads(ctx, id); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	r := s.runners[id]
-	delete(s.runners, id)
 	s.mu.Unlock()
 	if r != nil {
-		if r.raw != nil {
-			_, _ = r.raw.AuthLogOut(ctx)
-		}
-		if r.cancel != nil {
-			r.cancel()
+		r.mu.RLock()
+		raw := r.raw
+		r.mu.RUnlock()
+		if raw != nil {
+			_, _ = raw.AuthLogOut(ctx)
 		}
 	}
-	return os.RemoveAll(filepath.Join(s.dataDir, "sessions", id+".session"))
+	if err := s.stopRunner(ctx, id); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(filepath.Join(s.dataDir, "sessions", id+".session")); err != nil {
+		return err
+	}
+	delete(s.resumeAccounts, id)
+	return nil
 }
 
 func (s *Service) SyncChats(ctx context.Context, id string) (int, error) {
-	r, err := s.authorized(id)
+	r, err := s.authorized(ctx, id)
 	if err != nil {
 		return 0, err
 	}
@@ -405,21 +611,100 @@ func (s *Service) SyncChats(ctx context.Context, id string) (int, error) {
 	return len(all), nil
 }
 
-func (s *Service) authorized(id string) (*runner, error) {
-	s.mu.Lock()
-	r := s.runners[id]
-	s.mu.Unlock()
-	if r == nil {
-		return nil, fmt.Errorf("account not started")
+func (s *Service) authorized(ctx context.Context, id string) (*runner, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	if r.snapshot().Status != "authorized" {
-		return nil, fmt.Errorf("account is not authorized")
+	// Background callers must not introduce an unbounded per-call recovery wait.
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 45*time.Second)
+		defer cancel()
 	}
-	return r, nil
+	var previous *runner
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		s.appMu.Lock()
+		if err := ctx.Err(); err != nil {
+			s.appMu.Unlock()
+			return nil, err
+		}
+		if err := s.ctx.Err(); err != nil {
+			s.appMu.Unlock()
+			return nil, err
+		}
+		if s.proxyBlocked() {
+			s.appMu.Unlock()
+			return nil, fmt.Errorf("application outbound disabled")
+		}
+		s.mu.Lock()
+		r := s.runners[id]
+		s.mu.Unlock()
+		if previous != nil && (previous.suppressed.Load() || (r != previous && !previous.exited())) {
+			s.appMu.Unlock()
+			return nil, fmt.Errorf("account connection changed")
+		}
+		if r == nil {
+			pending := s.startupPending[id]
+			s.appMu.Unlock()
+			if pending {
+				return nil, errDownloadAccountStarting
+			}
+			return nil, fmt.Errorf("account not started")
+		}
+		if r.suppressed.Load() || r.terminal() {
+			s.appMu.Unlock()
+			return nil, fmt.Errorf("account is not authorized")
+		}
+		if r.exited() {
+			var err error
+			r, err = s.startRunner(id)
+			if err != nil {
+				s.appMu.Unlock()
+				return nil, err
+			}
+		}
+		status := r.snapshot().Status
+		var changed <-chan struct{}
+		done := r.done
+		switch {
+		case r.terminal() || r.suppressed.Load():
+			s.appMu.Unlock()
+			return nil, fmt.Errorf("account is not authorized")
+		case r.exited():
+			changed = r.replaced
+			done = nil // A closed exit channel must not busy-loop during backoff.
+		case status == "connecting":
+			changed = r.ready
+		case status == "reconnecting":
+			// Run publishes its exit state just before closing done.
+			changed = r.done
+		case status == "authorized":
+			s.appMu.Unlock()
+			return r, nil
+		default:
+			s.appMu.Unlock()
+			return nil, fmt.Errorf("account is not authorized")
+		}
+		previous = r
+		s.appMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-s.ctx.Done():
+			return nil, s.ctx.Err()
+		case <-r.suppressDone:
+			return nil, fmt.Errorf("account connection changed")
+		case <-changed:
+		case <-done:
+		}
+	}
 }
 
 func (s *Service) SyncMedia(ctx context.Context, accountID string, chatID int64) (int, error) {
-	r, err := s.authorized(accountID)
+	r, err := s.authorized(ctx, accountID)
 	if err != nil {
 		return 0, err
 	}
@@ -535,8 +820,12 @@ func (s *Service) syncTopics(ctx context.Context, r *runner, chat catalog.Chat) 
 	}
 }
 
-func (s *Service) Resolve(ctx context.Context, task queue.Task) (downloader.Source, error) {
-	r, err := s.authorized(task.AccountID)
+func (s *Service) Resolve(ctx context.Context, task queue.Task) (source downloader.Source, err error) {
+	var r *runner
+	defer func() { err = classifyDownloadError(ctx, r, err) }()
+	rpcCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	r, err = s.authorized(rpcCtx, task.AccountID)
 	if err != nil {
 		return nil, err
 	}
@@ -544,7 +833,7 @@ func (s *Service) Resolve(ctx context.Context, task queue.Task) (downloader.Sour
 	if err != nil {
 		return nil, err
 	}
-	fresh, err := s.refreshMedia(ctx, r, media)
+	fresh, err := s.refreshMedia(rpcCtx, r, media)
 	if err != nil {
 		return nil, err
 	}
@@ -552,7 +841,7 @@ func (s *Service) Resolve(ctx context.Context, task queue.Task) (downloader.Sour
 }
 
 func (s *Service) OpenMedia(ctx context.Context, accountID string, chatID, messageID int64, thumbnail bool) (io.ReadSeeker, string, string, error) {
-	r, err := s.authorized(accountID)
+	r, err := s.authorized(ctx, accountID)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -601,7 +890,7 @@ func (s *Service) ResolveRemoteMedia(ctx context.Context, accountID string, dial
 	if (chat.Kind == "user") != (dialogID > 0) {
 		return catalog.Media{}, fmt.Errorf("conversation identity does not match the NAS catalog")
 	}
-	r, err := s.authorized(accountID)
+	r, err := s.authorized(ctx, accountID)
 	if err != nil {
 		return catalog.Media{}, err
 	}
@@ -688,7 +977,7 @@ func (s *Service) thumbnailMedia(ctx context.Context, r *runner, media catalog.M
 		return catalog.Media{}, catalog.Media{}, nil, fmt.Errorf("source media no longer exists")
 	}
 	if fresh.Size != media.Size || fresh.FileID != media.FileID {
-		return catalog.Media{}, catalog.Media{}, nil, fmt.Errorf("source media changed")
+		return catalog.Media{}, catalog.Media{}, nil, queue.ErrSourceChanged
 	}
 	fresh.Selected, fresh.Downloaded = media.Selected, media.Downloaded
 	if err := s.catalog.UpsertMedia(ctx, []catalog.Media{fresh}); err != nil {
@@ -769,7 +1058,17 @@ type telegramSource struct {
 }
 
 func (s *telegramSource) Size() int64 { return s.media.Size }
-func (s *telegramSource) ReadAt(p []byte, offset int64) (int, error) {
+func (s *telegramSource) Identity() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return fmt.Sprintf("%s:%d:%d", s.media.LocationType, s.media.FileID, s.media.Size)
+}
+func (s *telegramSource) ReadAt(p []byte, offset int64) (n int, err error) {
+	defer func() {
+		if !errors.Is(err, io.EOF) {
+			err = classifyDownloadError(s.ctx, s.runner, err)
+		}
+	}()
 	if len(p) == 0 {
 		return 0, nil
 	}
@@ -778,7 +1077,7 @@ func (s *telegramSource) ReadAt(p []byte, offset int64) (int, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	n, err := s.read(p, offset)
+	n, err = s.read(p, offset)
 	if err != nil && (tgerr.Is(err, "FILE_REFERENCE_EXPIRED") || tgerr.Is(err, "FILE_REFERENCE_INVALID")) {
 		if s.thumbnail {
 			original, fresh, inline, refreshErr := s.service.thumbnailMedia(s.ctx, s.runner, s.original)
@@ -818,7 +1117,9 @@ func (s *telegramSource) read(p []byte, offset int64) (int, error) {
 		var result tg.UploadFileClass
 		for {
 			var err error
-			result, err = s.runner.raw.UploadGetFile(s.ctx, &tg.UploadGetFileRequest{Precise: true, Location: mediaLocation(s.media), Offset: requestOffset, Limit: requestLimit})
+			rpcCtx, cancel := context.WithTimeout(s.ctx, 45*time.Second)
+			result, err = s.runner.raw.UploadGetFile(rpcCtx, &tg.UploadGetFileRequest{Precise: true, Location: mediaLocation(s.media), Offset: requestOffset, Limit: requestLimit})
+			cancel()
 			if err == nil {
 				break
 			}
@@ -826,7 +1127,7 @@ func (s *telegramSource) read(p []byte, offset int64) (int, error) {
 			if waited {
 				continue
 			}
-			return total, waitErr
+			return total, classifyDownloadError(s.ctx, s.runner, waitErr)
 		}
 		file, ok := result.(*tg.UploadFile)
 		if !ok {
@@ -870,6 +1171,8 @@ func mediaLocation(m catalog.Media) tg.InputFileLocationClass {
 }
 
 func (s *Service) refreshMedia(ctx context.Context, r *runner, old catalog.Media) (catalog.Media, error) {
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
 	chat, err := s.catalog.GetChat(ctx, old.AccountID, old.ChatID)
 	if err != nil {
 		return catalog.Media{}, err
@@ -897,7 +1200,7 @@ func (s *Service) refreshMedia(ctx context.Context, r *runner, old catalog.Media
 		return catalog.Media{}, fmt.Errorf("source media no longer exists")
 	}
 	if fresh.Size != old.Size || fresh.FileID != old.FileID {
-		return catalog.Media{}, fmt.Errorf("source media changed")
+		return catalog.Media{}, queue.ErrSourceChanged
 	}
 	fresh.Selected = old.Selected
 	fresh.Downloaded = old.Downloaded
@@ -911,9 +1214,5 @@ func sanitizeError(err error) string {
 	if err == nil {
 		return ""
 	}
-	text := err.Error()
-	if len(text) > 240 {
-		text = text[:240]
-	}
-	return text
+	return connectionReason(err)
 }

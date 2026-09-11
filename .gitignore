@@ -29,3 +29,7 @@ Thumbs.db
 # 覆盖率
 *.out
 coverage.txt
+
+# Python test caches
+__pycache__/
+*.pyc

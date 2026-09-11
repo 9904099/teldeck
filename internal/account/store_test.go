@@ -3,6 +3,7 @@ package account
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -17,7 +18,9 @@ func TestCredentialStorePersistsSecretsWithOwnerOnlyPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != want {
+	want.Proxies = []Proxy{{ID: "legacy", Label: "原有代理", URL: want.ProxyURL}}
+	want.ActiveProxyID = "legacy"
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v", got)
 	}
 	info, err := os.Stat(filepath.Join(dir, "primary.json"))

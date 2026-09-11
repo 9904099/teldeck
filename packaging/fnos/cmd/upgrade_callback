@@ -16,10 +16,14 @@ if [ -f "${public_certificate}" ] && [ ! -L "${public_certificate}" ]; then
   chmod 644 "${public_certificate}"
 fi
 web_access="${TRIM_PKGVAR}/runtime/web.access"
-web_access_tmp="${TRIM_PKGVAR}/runtime/web.access.tmp.$$"
-trap 'rm -f "${web_access_tmp}"' EXIT
-printf '%s\n%s\n' "https://teldeck.example.com" "https://nas.example.com" > "${web_access_tmp}"
-chmod 600 "${web_access_tmp}"
-mv -f "${web_access_tmp}" "${web_access}"
-trap - EXIT
+source "$(dirname "${BASH_SOURCE[0]}")/config_common"
+[ -f "${web_access}" ] && [ ! -L "${web_access}" ]
+{
+  IFS= read -r access_origin
+  IFS= read -r frame_origin
+} < "${web_access}"
+valid_origin "${access_origin}"
+valid_origin "${frame_origin}"
+# Preserve user settings, hashes, keys, sessions and databases byte-for-byte.
+write_desktop_redirect "${access_origin}"
 exit 0

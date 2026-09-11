@@ -135,7 +135,7 @@ start_process() {
     set -- "$@" --remote-listen "${remote_listen}"
   fi
 
-  log_msg "starting Telegram Downloader"
+  log_msg "starting Teldeck"
   nohup "$@" >> "${LOG_FILE}" 2>&1 &
   pid=$!
   expected_start=$(process_start_time "${pid}") || { log_msg "cannot read process start time"; return 1; }

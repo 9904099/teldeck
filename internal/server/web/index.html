@@ -2,8 +2,8 @@
 <html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Telegram Downloader</title>
-  <link rel="stylesheet" href="/app.css?v=1.2.2"><link rel="stylesheet" href="/conversation.css?v=1.2.2"><link rel="stylesheet" href="/library.css?v=1.2.2"><link rel="stylesheet" href="/devices.css?v=1.2.2">
+  <title>Teldeck</title>
+  <link rel="stylesheet" href="/app.css?v=1.1.0"><link rel="stylesheet" href="/conversation.css?v=1.2.2"><link rel="stylesheet" href="/library.css?v=1.2.2"><link rel="stylesheet" href="/devices.css?v=1.2.2">
 </head>
 <body>
 <div id="notice" role="status" aria-live="polite"></div>
@@ -14,7 +14,7 @@
   <header class="app-bar">
     <div class="app-logo">
       <span class="mark">TG</span>
-      <span>Telegram Downloader<small>飞牛媒体归档工作站</small></span>
+      <span>Teldeck<small>飞牛媒体归档工作站</small></span>
     </div>
     <div class="gsearch">
       <span class="ico">&#128269;</span>
@@ -111,6 +111,7 @@
           <button id="select-matching" class="btn sm" type="button">选择全部匹配</button>
           <button id="clear-matching" class="btn sm" type="button">清除匹配选择</button>
           <button id="queue-selected" class="btn sm primary" type="button">加入下载队列</button>
+          <span id="queue-result" role="status" aria-live="polite"></span>
         </div>
         <div class="filters">
           <input id="media-search" class="input" placeholder="文件名或消息正文（模糊匹配）">
@@ -148,7 +149,7 @@
             <div class="dir-row">
               <span class="path-chip">&#128193; <strong id="download-directory-summary">读取中…</strong></span>
               <button id="change-download-directory" class="btn sm" type="button">浏览…</button>
-              <button id="choose-fnos-directory" class="btn sm primary" type="button">飞牛授权新目录</button>
+              <button id="choose-fnos-directory" class="btn sm" type="button" disabled title="请在飞牛应用中心授权共享目录，然后刷新列表">请在应用中心授权新目录</button>
             </div>
             <div class="note"><span class="g">!</span><span id="download-directory-hint">下载目录必须在飞牛的文件授权列表内，否则写入会被拒绝。目录切换只影响之后新增的下载任务；已完成和历史任务的文件保留在原目录。</span></div>
           </div>
@@ -167,6 +168,9 @@
             <button id="select-all-downloads" class="btn sm" type="button">全选</button>
             <button id="invert-download-selection" class="btn sm" type="button">反选</button>
             <button id="delete-selected-downloads" class="btn sm danger" type="button">删除所选任务</button>
+            <button id="pause-selected-downloads" class="btn sm" type="button" hidden>全部暂停</button>
+            <button id="start-selected-downloads" class="btn sm primary" type="button" hidden>全部开始</button>
+            <div id="download-action-result" role="status" aria-live="polite"></div>
             <div class="spacer"></div>
             <span id="download-task-summary" class="muted">0 个任务</span>
           </div>
@@ -198,7 +202,7 @@
 
       <!-- ─────── 视图 5 · 设置 ─────── -->
       <section class="view" id="view-settings">
-        <div class="sect-head"><h2>设置</h2><div class="spacer"></div><span class="badge neutral">Telegram Downloader</span></div>
+        <div class="sect-head"><h2>设置</h2><div class="spacer"></div><span class="badge neutral">Teldeck</span></div>
         <div class="set-wrap">
 
           <div class="set-card">
@@ -218,7 +222,6 @@
                 <div class="field"><label>显示名称</label><input class="input" name="label" required placeholder="主账号"></div>
                 <div class="field"><label>Telegram API ID</label><input class="input" name="api_id" required inputmode="numeric"></div>
                 <div class="field"><label>Telegram API Hash</label><input class="input" name="api_hash" required type="password" autocomplete="new-password"></div>
-                <div class="field"><label>代理地址（可选）</label><input class="input" id="proxy-url" name="proxy_url" placeholder="socks5://user:pass@127.0.0.1:1080"></div>
                 <div class="note"><span class="g">!</span><span>凭据仅写入本地数据目录的 0600 文件，不写浏览器存储。</span></div>
                 <div class="queue-ops"><button class="btn sm primary" type="submit">保存并连接</button><button class="btn sm" type="button" id="cancel-account">取消</button></div>
               </form>
@@ -237,14 +240,16 @@
           </div>
 
           <div class="set-card">
-            <h3>账号代理</h3>
+            <h3>应用代理</h3>
             <div class="body">
               <form id="proxy-form" class="proxy-row" autocomplete="off">
-                <select id="proxy-account" class="select" aria-label="选择账号"></select>
-                <input id="proxy-edit-url" class="input" placeholder="socks5://user:pass@host:1080（留空清除代理）" autocomplete="off">
-                <button class="btn sm primary" type="submit">保存并重连</button>
+                <input id="proxy-label" class="input" placeholder="代理名称（可选）" aria-label="代理名称" maxlength="80">
+                <input id="proxy-edit-url" class="input" placeholder="socks5://host:1080" aria-label="代理地址" type="text" required autocomplete="off" spellcheck="false">
+                <button class="btn sm primary" type="submit">添加代理</button>
               </form>
-              <p class="proxy-hint">修改代理会立即断开旧连接并按新代理重连；支持 socks5 / http / https 代理，凭据仅写入本地 0600 账号文件。</p>
+              <p class="proxy-hint">可添加多个代理，添加不会改变当前连接。点击下方按钮连接或切换，所有账号使用同一应用出站代理；切换或断开会短暂影响所有账号当前连接。支持 socks5 / http / https，凭据仅保存在服务端本地 0600 应用代理文件。</p>
+              <p id="proxy-status" class="proxy-hint" role="status" aria-live="polite">应用代理状态读取中…</p>
+              <div id="proxy-list" class="proxy-list" aria-label="已保存代理" aria-live="polite"></div>
             </div>
           </div>
 
@@ -265,7 +270,7 @@
           <div class="set-card">
             <h3>运行说明</h3>
             <div class="body">
-              <div class="note"><span class="g">!</span><span>默认仅监听本机。提高并发会增加 FLOOD_WAIT 和账号风控风险；未完成数据保存在 <code>.part</code> 文件中。</span></div>
+              <div class="note"><span class="g">!</span><span>裸二进制默认监听本机；fnOS 包在所有 IPv4 接口的 18787 端口提供 HTTPS 与强制认证，请使用防火墙限制访问。提高并发会增加 FLOOD_WAIT 和账号风控风险；未完成数据保存在 <code>.part</code> 文件中。</span></div>
             </div>
           </div>
 
@@ -326,6 +331,6 @@
   </div>
 </dialog>
 
-<script type="module" src="/fnos.js?v=1.2.2"></script><script src="/app.js?v=1.2.2"></script>
+<script type="module" src="/fnos.js?v=1.1.0"></script><script src="/app.js?v=1.1.0"></script>
 </body>
 </html>

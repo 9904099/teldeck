@@ -40,6 +40,12 @@ type Telegram interface {
 	ResolveRemoteMedia(context.Context, string, int64, int64) (catalog.Media, error)
 }
 
+type proxyManager interface {
+	Proxies(string) ([]tgclient.ProxyView, error)
+	AddProxy(string, string, string) (tgclient.ProxyView, error)
+	ConnectProxy(context.Context, string, string) (tgclient.ProxyView, error)
+}
+
 type Scheduler interface {
 	Pause(context.Context, string) error
 	Resume(context.Context, string) error
@@ -194,26 +200,17 @@ func NewApp(deps Dependencies) *App {
 		if !decodeJSON(w, r, &c) {
 			return
 		}
+		if c.ProxyURL != "" || len(c.Proxies) != 0 || c.ActiveProxyID != "" || c.Disconnected {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("账号不接受代理策略，请在应用代理设置 /api/proxies 配置"))
+			return
+		}
 		if err := deps.Telegram.SaveAccount(c); err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
 		writeJSON(w, http.StatusCreated, c.Public())
 	})
-	mux.HandleFunc("POST /api/accounts/{account}/proxy", func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			ProxyURL string `json:"proxy_url"`
-		}
-		if !decodeJSON(w, r, &body) {
-			return
-		}
-		pub, err := deps.Telegram.UpdateProxy(r.PathValue("account"), body.ProxyURL)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, pub)
-	})
+	registerApplicationProxyRoutes(mux, deps)
 	mux.HandleFunc("POST /api/accounts/{account}/start", func(w http.ResponseWriter, r *http.Request) {
 		state, err := deps.Telegram.Start(r.Context(), r.PathValue("account"))
 		if err != nil {
@@ -526,7 +523,17 @@ func NewApp(deps Dependencies) *App {
 			filename := safeFileName(m.FileName, m.MessageID)
 			target := filepath.Join(directory, m.AccountID, strconv.FormatInt(m.ChatID, 10), filename)
 			task := queue.Task{ID: fmt.Sprintf("%s-%d-%d", m.AccountID, m.ChatID, m.MessageID), AccountID: m.AccountID, ChatID: m.ChatID, MessageID: m.MessageID, FileName: filename, TargetPath: target, TempPath: target + ".part", ExpectedSize: m.Size, Status: queue.StatusQueued}
-			unlockTarget := downloadguard.Lock(target)
+			if exists, err := downloadAlreadyQueued(r.Context(), deps.Queue, task); err != nil {
+				writeError(w, http.StatusConflict, err)
+				return
+			} else if exists {
+				continue
+			}
+			unlockTarget, available := downloadguard.TryLockMany([]string{target})
+			if !available {
+				writeError(w, http.StatusConflict, fmt.Errorf("target file is busy; retry after its active download finishes"))
+				return
+			}
 			addErr := deps.Queue.Add(r.Context(), task)
 			unlockTarget()
 			if addErr != nil {
@@ -539,7 +546,7 @@ func NewApp(deps Dependencies) *App {
 			created++
 		}
 		deps.Scheduler.Notify()
-		writeJSON(w, http.StatusCreated, map[string]int{"created": created})
+		writeJSON(w, http.StatusCreated, map[string]int{"created": created, "existing": len(items) - created, "selected": len(items)})
 	})
 	mux.HandleFunc("GET /api/downloads", func(w http.ResponseWriter, r *http.Request) {
 		items, err := deps.Queue.List(r.Context())
@@ -557,8 +564,12 @@ func NewApp(deps Dependencies) *App {
 		if !decodeJSONLimit(w, r, &body, 256<<10) {
 			return
 		}
-		if body.Action != "delete" || len(body.IDs) == 0 || len(body.IDs) > 1000 {
+		if (body.Action != "delete" && body.Action != "pause" && body.Action != "start") || len(body.IDs) == 0 || len(body.IDs) > 1000 {
 			writeError(w, http.StatusBadRequest, fmt.Errorf("delete requires between 1 and 1000 task ids"))
+			return
+		}
+		if body.Action != "delete" {
+			writeJSON(w, http.StatusOK, batchDownloadControl(r.Context(), deps, body.IDs, body.Action))
 			return
 		}
 		seen := make(map[string]struct{}, len(body.IDs))

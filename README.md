@@ -2,7 +2,7 @@
 
 本地优先的 Telegram 群组 / 频道媒体检索与可续传下载器。
 
-单一 Go 二进制交付，无外部运行时依赖；同一份二进制同时用于 Docker 镜像和飞牛 fnOS 原生应用包。所有数据（Telegram Session、SQLite 索引、下载文件）都留在你自己机器上。
+单一 Go 二进制交付，无外部运行时依赖；同一代码库用于构建 Docker 镜像和飞牛 fnOS 原生应用包。所有数据（Telegram Session、SQLite 索引、下载文件）都留在你自己机器上。
 
 > **平台要求：Linux。** 授权目录的可写性校验走 POSIX `access(2)`（`internal/server/library.go`），因此代码无法在 Windows 上直接编译。构建与运行请使用 Linux 或 Docker；Windows 用户可在 WSL2 中开发。
 
@@ -13,6 +13,7 @@
 - QR 码、手机号 + 验证码、2FA 三种登录方式，多账号本地 Session
 - 活动 / 归档频道、群组、私聊及 Forum Topic 同步
 - SOCKS5、HTTP / HTTPS CONNECT 代理
+- 代理配置为应用级设置，所有账号共享选定出口；支持多个已保存配置，保存不等于连接，手动断开会持久保留
 
 **检索与浏览**
 
@@ -27,6 +28,8 @@
 - 每次续传前按「账号 + Chat ID + Message ID」重新解析 Telegram 源并校验文件身份，源变化即阻断
 - 可在配置的下载根内新建、选择和删除空子目录，新任务写入当前所选目录
 - 已下载文件库支持单选 / 多选 / 全选 / 反选、图片视频预览与确认后批量删除
+- 可恢复网络错误进入持久化网络等待，后台探测恢复后继续；暂停、取消与永久错误仍有独立处理
+- 后台连接监督不依赖浏览器保持打开；批量创建与暂停/继续提供实际结果反馈
 
 **安全**
 
@@ -99,10 +102,10 @@ make fnos-package
 | `--max-concurrent` | `TMD_MAX_CONCURRENT` | `2`，允许 `1-8` |
 | `--retry-limit` | `TMD_RETRY_LIMIT` | `3` |
 | `--speed-limit` | `TMD_SPEED_LIMIT` | `0`，不限速；单位字节/秒 |
-| `--auth-username` | `TMD_AUTH_USERNAME` | Native 默认关闭；Compose 默认 `admin` |
+| `--auth-username` | `TMD_AUTH_USERNAME` | 裸二进制本机默认关闭；Compose 默认 `admin`；fnOS 包强制认证 |
 | `--auth-password-hash-file` | `TMD_AUTH_PASSWORD_HASH_FILE` | Compose 默认 `/app/data/auth/password.bcrypt` |
 | `--auth-allowed-origin` | `TMD_AUTH_ALLOWED_ORIGIN` | 无；启用认证时必须配置浏览器实际访问 Origin |
-| `--auth-secure-cookie` | `TMD_AUTH_SECURE_COOKIE` | Native 默认 `false`；Compose 默认 `true` |
+| `--auth-secure-cookie` | `TMD_AUTH_SECURE_COOKIE` | 裸二进制本机默认 `false`；Compose 与 fnOS 包使用 `true` 及 TLS |
 | `--tls-cert-file` | `TMD_TLS_CERT_FILE` | Compose 默认 `/app/data/tls/server.crt` |
 | `--tls-key-file` | `TMD_TLS_KEY_FILE` | Compose 默认 `/app/data/tls/server.key` |
 
@@ -118,6 +121,8 @@ make fnos-package
 - 长期运行应收窄到固定 LAN IP，或配置源地址防火墙；不要直接暴露到公网
 
 ## 开发
+
+1.1.0 使用独立公开版本号。离线回归涵盖连接生命周期、真实 RPC 引擎 ACK 重试耗尽、网络等待与重启、执行所有权竞争、应用级代理和 UI 状态。隔离测试不等于真实 Telegram 账号长时下载或公网故障恢复验收，不承诺所有网络故障都能自动恢复。
 
 ```bash
 make verify              # go test ./... + go build + go vet

@@ -1,51 +1,43 @@
 # 飞牛原生 FPK
 
-本目录把 Telegram Downloader 的同一份 Go 源码构建为飞牛 fnOS 原生应用，不使用 Docker 作为运行时。
+从 Teldeck 同一代码库构建 fnOS 原生应用，不使用 Docker 作为运行时。
 
 ## 构建
 
-前置条件：Go 1.24、飞牛官方 `fnpack`。若 `fnpack` 不在 `PATH`，通过 `FNPACK_BIN` 指定绝对路径。
+前置条件：Linux、Go 1.24、Python 3、飞牛官方 `fnpack`（可通过 `FNPACK_BIN` 指定）。
 
 ```bash
 make fnos-package
 ```
 
-输出：
+输出 `packaging/fnos/Teldeck_<version>_x86.fpk` 及 `.sha256`。二进制为 `CGO_ENABLED=0 GOOS=linux GOARCH=amd64`，使用 `-trimpath -buildvcs=false`；包内附项目许可证和第三方通知。
 
-```text
-packaging/fnos/Teldeck_<version>_x86.fpk
-packaging/fnos/Teldeck_<version>_x86.fpk.sha256
-```
+## 安装与入口
 
-包内二进制为 `CGO_ENABLED=0 GOOS=linux GOARCH=amd64` 静态构建。构建前会运行 `tests/fnos_packaging_contract_test.py`。
+- 应用名、独立用户/组：`Teldeck`，`run-as=package`。
+- HTTPS 管理端口固定 `18787`。安装前核对端口空闲，勿与旧实例并行争用。
+- 安装向导要求自选管理员密码与**实际管理 HTTPS Origin**：小写 DNS 或规范 IPv4，可带非默认端口，无路径、用户信息、查询或片段。例如 `https://nas.example.net:18787`。拒绝大写 DNS、显式 `:443` 与带前导零的端口，避免浏览器规范化后导致精确同源校验不一致。当前不支持 IPv6 Origin。
+- 另填打开飞牛桌面的精确 HTTPS Origin（包括端口），作为唯一允许的 iframe 父页面；留空则使用管理 Origin。HTTP 桌面不在此支持范围。
+- 安装保存 `runtime/web.access`，由同一管理 Origin 生成 TLS SAN、登录同源参数和 CGI 桌面跳转；没有固定的示例域名或私网地址依赖。自签证书需先在浏览器核对并信任；桌面必须能访问该主机及端口。
+- CGI 只携带公开入口，不携带密码或私有状态。未完成配置时模板返回 503；安装/升级后生成同源静态入口页，由用户点击链接在新标签页顶层登录，避免跨站 iframe 与 Strict Cookie 冲突。入口页显示可复制地址及自签证书信任提示，不自动跳转或发送跨域请求。
+- 若使用反向代理与受信任证书，请按自己的域名调整 `openresty/` 示例，并保持浏览器 Origin、Host 和入口一致；示例文件不自动安装。
+- 移动 API 默认关闭；可选 `127.0.0.1:18788` 仅供本机受控客户端使用。不自动开放公网。
 
-## 运行模型
+## 状态、安全和升级
 
-- 应用名：`Teldeck`；独立用户与组同名，`run-as=package`。
-- HTTPS 管理端口：`18787`。
-- GramVault 移动 API：默认绑定 `203.0.113.2:18788`，可在安装向导中留空关闭。
-- 私有状态：`${TRIM_PKGVAR}/data`，包括 SQLite、账号配置、Telegram Session、设备配对、bcrypt 哈希和 TLS。
-- 下载目录：飞牛共享目录 `Teldeck/downloads`，生命周期脚本从 `TRIM_DATA_SHARE_PATHS` 解析实际路径。
-- 桌面入口：应用中心同源 CGI 入口以 `302` 跳转到 `https://teldeck.example.com/`，并在 HTTPS iframe 中显示；公网不直接开放 `18787`。
-- 停止：先发送 `SIGTERM`，最多等待 30 秒完成安全停止，超时才发送 `SIGKILL`。
-- 状态：PID 必须指向包内精确二进制，且 `GET /api/health` 成功。
+- 私有状态位于 `${TRIM_PKGVAR}/data`，包括 SQLite、账号配置、Session、设备配对、bcrypt 与 TLS；运行配置位于 `${TRIM_PKGVAR}/runtime`。
+- 下载目录为共享目录 `Teldeck/downloads`。普通目录选择继续受后端授权根、路径与符号链接校验。
+- 未确认第三方 fnOS Web SDK 的再分发许可，因此公开包不包含或动态加载它。新增共享目录授权请在飞牛应用中心完成，再刷新应用目录列表；内嵌新增授权按钮禁用，已授权目录浏览与选择保留。
+- 安装不提供默认密码；密码只通过 stdin 交给哈希命令，不写普通日志。私有文件 `0600`，私有目录 `0700`，公开证书 `0644`。
+- 升级不重建密码/TLS/Session，不改写用户的 `web.access`、移动监听或数据内容；仅规范权限并从已保存 Origin 重建桌面入口页。配置缺失、无效或非规范时失败关闭，不静默规范化、不补写示例值；升级前需由管理员核对现有入口，非规范旧配置的修正属于独立操作。
+- 停止先发送 `SIGTERM`，最多等待 30 秒完成安全停止，超时才发送 `SIGKILL`。PID 身份检查与 HTTPS 健康检查防止重复启动。
 
-## 安全边界
+## 与既有实例的边界
 
-- 安装向导不提供默认密码，强制至少 12 个字符；回调只保存 `0600` bcrypt 哈希。
-- 非回环管理入口继续强制 TLS、Secure Cookie 和精确 Origin；CSP `frame-ancestors` 只允许 `https://nas.example.com`，其他站点不能嵌入。
-- Telegram API Hash、Session、2FA、代理密码和管理员明文不得进入 FPK、Git、普通日志或命令行。
-- 升级只替换包内二进制、UI 与生命周期脚本，不删除 `${TRIM_PKGVAR}` 或下载共享目录。
-- 卸载、清除数据、覆盖正式 Session、同时启动 Docker/原生双实例均属于生产高风险操作，必须先备份并取得二次确认。
+Teldeck 与内部旧应用使用不同 appname 和状态目录，不自动迁移 Session 或数据。默认端口可能冲突；**不能并行共享同一 Session 或可写数据库**。
 
-## Docker 迁移注意事项
+从 Docker 或其他应用迁移前必须冷备份并停止旧实例，核对文件路径、所有权、数据库与 `.part`；迁移生产数据属于独立操作，不是安装本公开 FPK 的隐式步骤。回滚前也必须先停止新实例，保留新下载进度并恢复匹配状态，不并行启动。
 
-正式迁移必须冷停旧容器后进行，严禁两个实例同时使用同一 Telegram Session。迁移时除复制 `state/data` 与 `state/downloads` 外，还要：
+## 验证范围
 
-1. 将 SQLite `downloads.target_path/temp_path` 中的 `/app/downloads` 前缀替换为原生共享目录；
-2. 将账号代理从 Docker 网关地址改成 FNOS 原生可达的实际代理地址；
-3. 递归调整为 `Teldeck` 包用户所有权，并保持私有目录 `0700`、敏感文件 `0600`；
-4. 核对 SQLite `quick_check`、账号 `authorized`、Session 权限、下载文件与 `.part`；
-5. 验证 HTTPS 管理、移动 API、应用中心启停、重启持久化和一次真实续传。
-
-失败时先停止原生应用，再恢复迁移前冷备份和旧 Compose；不得让两个实例并行回滚。
+自动化门禁覆盖离线 Go/Node 回归、脚本沙盒 fresh install、Origin/SAN/CGI 一致性、升级字节保留、空数据容器 canary 与包扫描。它们不等于真实 fnOS App Center 安装、外部桌面证书信任、真实 Telegram 账号长时下载或公网中断恢复验收。

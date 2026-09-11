@@ -15,7 +15,7 @@ def normalized_archive(payload: bytes, replacements: dict[str, bytes] | None = N
     source = io.BytesIO(payload)
     output = io.BytesIO()
     with tarfile.open(fileobj=source, mode="r:*") as reader:
-        members = sorted(reader.getmembers(), key=lambda member: member.name)
+        members = sorted(reader.getmembers(), key=lambda member: (member.name != "app.tgz", member.name))
         with gzip.GzipFile(filename="", mode="wb", fileobj=output, compresslevel=9, mtime=EPOCH) as compressed:
             with tarfile.open(fileobj=compressed, mode="w", format=tarfile.GNU_FORMAT) as writer:
                 for member in members:

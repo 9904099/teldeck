@@ -13,18 +13,57 @@ import (
 var validID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 
 type Credentials struct {
-	ID       string `json:"id"`
-	Label    string `json:"label"`
-	APIID    int    `json:"api_id"`
-	APIHash  string `json:"api_hash"`
-	ProxyURL string `json:"proxy_url,omitempty"`
+	ID            string  `json:"id"`
+	Label         string  `json:"label"`
+	APIID         int     `json:"api_id"`
+	APIHash       string  `json:"api_hash"`
+	ProxyURL      string  `json:"proxy_url,omitempty"`
+	Proxies       []Proxy `json:"proxies,omitempty"`
+	ActiveProxyID string  `json:"active_proxy_id,omitempty"`
+	Disconnected  bool    `json:"disconnected,omitempty"`
+}
+
+type Proxy struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	URL   string `json:"proxy_url"`
+}
+
+// NormalizeProxies exposes legacy configuration without rewriting on reads.
+func (c *Credentials) NormalizeProxies() {
+	if c.ProxyURL == "" {
+		c.ActiveProxyID = ""
+		return
+	}
+	for _, p := range c.Proxies {
+		if p.URL == c.ProxyURL {
+			c.ActiveProxyID = p.ID
+			return
+		}
+	}
+	id := "legacy"
+	for i := 0; ; i++ {
+		used := false
+		for _, p := range c.Proxies {
+			if p.ID == id {
+				used = true
+				break
+			}
+		}
+		if !used {
+			break
+		}
+		id = fmt.Sprintf("legacy-%d", i)
+	}
+	c.Proxies = append(c.Proxies, Proxy{ID: id, Label: "原有代理", URL: c.ProxyURL})
+	c.ActiveProxyID = id
 }
 
 type Public struct {
 	ID              string `json:"id"`
 	Label           string `json:"label"`
 	APIConfigured   bool   `json:"api_configured"`
-	ProxyConfigured bool   `json:"proxy_configured"`
+	ProxyConfigured bool   `json:"-"`
 	APIHash         string `json:"-"`
 	ProxyURL        string `json:"-"`
 }
@@ -69,6 +108,15 @@ func (s *Store) Save(c Credentials) error {
 }
 
 func (s *Store) Load(id string) (Credentials, error) {
+	c, err := s.LoadLegacy(id)
+	if err == nil {
+		c.NormalizeProxies()
+	}
+	return c, err
+}
+
+// LoadLegacy preserves raw selection metadata for conflict-aware migration.
+func (s *Store) LoadLegacy(id string) (Credentials, error) {
 	if !validID.MatchString(id) {
 		return Credentials{}, fmt.Errorf("invalid account id")
 	}

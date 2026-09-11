@@ -1,5 +1,5 @@
 appname               = Teldeck
-version                    = 1.0.0
+version                    = 1.1.0
 display_name          = Teldeck
 desc                  = Telegram 群组、频道和私聊媒体检索、预览与可续传下载工具。数据、账号凭据和会话仅保存在本机。
 source                = thirdparty
@@ -15,4 +15,4 @@ ctl_stop              = true
 service_port           = 18787
 checkport              = true
 disable_authorization_path = false
-changelog                  = 下载管理页参照迅雷「我的下载」重做：左侧文件类型徽章（视频/音频/图片/压缩包/文档按扩展名自动着色）、文件名与体积一行、进度条+百分比+任务状态+实时速度一行，已完成任务绿色标识；其余功能不变。
+changelog = 应用级代理配置与持久断开；后台连接监督与网络等待恢复；下载批量操作反馈及索引性能改进。

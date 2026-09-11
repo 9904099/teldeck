@@ -19,6 +19,7 @@ import (
 
 	"github.com/9904099/teldeck/internal/account"
 	"github.com/9904099/teldeck/internal/catalog"
+	"github.com/9904099/teldeck/internal/downloadguard"
 	"github.com/9904099/teldeck/internal/netproxy"
 	"github.com/9904099/teldeck/internal/queue"
 	"github.com/9904099/teldeck/internal/remote"
@@ -255,7 +256,7 @@ func requestJSON(t *testing.T, h http.Handler, method, path string, body any) *h
 
 func TestAccountAPIStoresSecretsButNeverReturnsThem(t *testing.T) {
 	h, _, _, tg, _ := testApp(t)
-	w := requestJSON(t, h, http.MethodPost, "/api/accounts", map[string]any{"id": "a", "label": "A", "api_id": 123, "api_hash": "top-secret", "proxy_url": "socks5://user:pass@127.0.0.1:1080"})
+	w := requestJSON(t, h, http.MethodPost, "/api/accounts", map[string]any{"id": "a", "label": "A", "api_id": 123, "api_hash": "top-secret"})
 	if w.Code != http.StatusCreated {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -482,6 +483,48 @@ func TestRemoteDevicePairsByTelegramIdentityAndQueuesThroughNASSession(t *testin
 	}
 	if len(tg.resolved) != 1 || tg.resolved[0].ChatID != -55 {
 		t.Fatalf("NAS session was not used to resolve the source: %+v", tg.resolved)
+	}
+	releaseTarget := downloadguard.Lock(tasks[0].TargetPath)
+	duplicateDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		r := httptest.NewRequest(http.MethodPost, "/api/remote/downloads", strings.NewReader(`{"items":[{"chat_id":-55,"message_id":9,"idempotency_key":"repeat"}]}`))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer "+claimed.Token)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		duplicateDone <- w
+	}()
+	select {
+	case repeated := <-duplicateDone:
+		releaseTarget()
+		if repeated.Code != http.StatusCreated || !strings.Contains(repeated.Body.String(), `"created":0`) {
+			t.Fatalf("duplicate response: %d %s", repeated.Code, repeated.Body.String())
+		}
+	case <-time.After(150 * time.Millisecond):
+		releaseTarget()
+		<-duplicateDone
+		t.Fatal("remote duplicate waits for active target")
+	}
+	releaseBusy := downloadguard.Lock(tasks[0].TargetPath)
+	busyDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		r := httptest.NewRequest(http.MethodPost, "/api/remote/downloads", strings.NewReader(`{"items":[{"chat_id":-55,"message_id":10,"idempotency_key":"busy-new"}]}`))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer "+claimed.Token)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		busyDone <- w
+	}()
+	select {
+	case busy := <-busyDone:
+		releaseBusy()
+		if busy.Code != http.StatusConflict {
+			t.Fatalf("busy response: %d", busy.Code)
+		}
+	case <-time.After(150 * time.Millisecond):
+		releaseBusy()
+		<-busyDone
+		t.Fatal("remote new target waits for active file")
 	}
 	tg.resolveChatID = 66
 	mismatched := httptest.NewRequest(http.MethodPost, "/api/remote/downloads", strings.NewReader(`{"items":[{"chat_id":-55,"message_id":10,"idempotency_key":"wrong-chat"}]}`))
@@ -1289,54 +1332,12 @@ func TestGlobalSearchAggregatesChatsMediaAndDownloads(t *testing.T) {
 	}
 }
 
-func TestAccountProxyUpdateEndpoint(t *testing.T) {
+func TestAccountProxyEndpointsRetired(t *testing.T) {
 	h, _, _, tg, _ := testApp(t)
-	tg.accounts = []account.Public{{ID: "primary", Label: "主账号"}}
-
-	// 未知账号必须拒绝，不能静默创建。
-	if w := requestJSON(t, h, http.MethodPost, "/api/accounts/nope/proxy", map[string]string{"proxy_url": "socks5://127.0.0.1:1080"}); w.Code != http.StatusBadRequest {
-		t.Fatalf("unknown account status=%d body=%s", w.Code, w.Body.String())
-	}
-	if tg.proxyUpdate != "" {
-		t.Fatalf("unknown account must not reach service, got %q", tg.proxyUpdate)
-	}
-
-	// 非法 scheme 必须拒绝（与建连同一套解析规则）。
-	if w := requestJSON(t, h, http.MethodPost, "/api/accounts/primary/proxy", map[string]string{"proxy_url": "ftp://127.0.0.1:21"}); w.Code != http.StatusBadRequest {
-		t.Fatalf("invalid scheme status=%d body=%s", w.Code, w.Body.String())
-	}
-	if tg.proxyUpdate != "" {
-		t.Fatalf("invalid scheme must not be saved, got %q", tg.proxyUpdate)
-	}
-
-	// 合法 socks5 地址：保存并反映到公开视图（凭据本身绝不回传）。
-	w := requestJSON(t, h, http.MethodPost, "/api/accounts/primary/proxy", map[string]string{"proxy_url": "socks5://user:pass@127.0.0.1:1080"})
-	if w.Code != http.StatusOK {
-		t.Fatalf("valid proxy status=%d body=%s", w.Code, w.Body.String())
-	}
-	var pub account.Public
-	if err := json.Unmarshal(w.Body.Bytes(), &pub); err != nil {
-		t.Fatalf("decode public account: %v (%s)", err, w.Body.String())
-	}
-	if !pub.ProxyConfigured {
-		t.Fatal("proxy_configured must be true after update")
-	}
-	if tg.proxyUpdate != "socks5://user:pass@127.0.0.1:1080" {
-		t.Fatalf("proxy not forwarded to service: %q", tg.proxyUpdate)
-	}
-
-	// 列表视图同步反映代理状态。
-	w = requestJSON(t, h, http.MethodGet, "/api/accounts", nil)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"proxy_configured":true`) {
-		t.Fatalf("accounts list status=%d body=%s", w.Code, w.Body.String())
-	}
-
-	// 空地址 = 清除代理，恢复直连。
-	w = requestJSON(t, h, http.MethodPost, "/api/accounts/primary/proxy", map[string]string{"proxy_url": ""})
-	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"proxy_configured":true`) {
-		t.Fatalf("clear proxy status=%d body=%s", w.Code, w.Body.String())
-	}
-	if tg.proxyUpdate != "" {
-		t.Fatalf("clear proxy must save empty URL, got %q", tg.proxyUpdate)
+	for _, path := range []string{"/api/accounts/a/proxy", "/api/accounts/a/proxies", "/api/accounts/a/proxies/p/connect", "/api/accounts/a/proxies/p/disconnect"} {
+		w := requestJSON(t, h, http.MethodPost, path, map[string]string{"proxy_url": "socks5://127.0.0.1:1"})
+		if w.Code != http.StatusGone || tg.proxyUpdate != "" {
+			t.Fatalf("retired route %s: %d", path, w.Code)
+		}
 	}
 }

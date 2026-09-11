@@ -1,4 +1,4 @@
-/* Telegram Downloader — 设计令牌层
+/* Teldeck — 设计令牌层
  * 四层表面 + 三级文字 + 四语义色：深色靠明度分层，亮色靠边框与阴影分层。
  * 文件末尾的「旧变量别名」供 library.css / conversation.css / devices.css 引用，
  * 切换 data-theme 时三份子样式表无需改动即可跟随主题。
@@ -566,8 +566,10 @@ button{font:inherit;color:inherit}
 .btn.primary:hover{background:var(--accent-hover);border-color:var(--accent-hover)}
 .btn.ghost{background:transparent;border-color:transparent;color:var(--text-2)}
 .btn.ghost:hover{background:var(--overlay);color:var(--text)}
-.btn.danger{color:var(--danger);border-color:transparent}
-.btn.danger:hover{background:var(--danger-soft);border-color:transparent}
+button.danger,.btn.danger{background:#b91c1c;color:#fff;border-color:#b91c1c}
+button.danger:hover:not(:disabled),.btn.danger:hover:not(:disabled){background:#991b1b;color:#fff;border-color:#991b1b}
+.btn[hidden]{display:none}
+#queue-result,#download-action-result{display:block;flex-basis:100%;overflow-wrap:anywhere;color:var(--text);font-size:var(--fs-12)}
 .btn.sm{height:26px;padding:0 9px;font-size:var(--fs-11)}
 .btn[disabled]{opacity:.45;cursor:not-allowed;transform:none}
 .seg{display:inline-flex;background:var(--overlay);border-radius:var(--r-md);padding:2px;gap:2px}
@@ -970,8 +972,10 @@ td.num-r{text-align:right;font-variant-numeric:tabular-nums}
 /* 通知条改为浮层，避免挤压应用高度 */
 #notice{
   position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:300;
+  background:var(--surface);color:var(--text);border-color:var(--accent);
   margin:0;max-width:min(680px,92vw);box-shadow:var(--shadow);
 }
+#notice.error{background:var(--surface);color:var(--text);border-color:var(--danger)}
 
 /* ——— ② 通用工具类 ——— */
 .spacer{flex:1;min-width:0}
@@ -1043,6 +1047,8 @@ td.num-r{text-align:right;font-variant-numeric:tabular-nums}
 .download-item:hover{border-color:var(--line-strong)}
 .download-item>div{min-width:0;flex:1}
 .download-item .filename{font-size:var(--fs-13);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.download-error-list{max-height:min(14rem,30vh);overflow-y:auto;overflow-wrap:anywhere;margin:6px 0;padding-left:24px}
+#download-action-result summary{cursor:pointer}
 .download-item .error-text{color:var(--danger);font-size:var(--fs-11)}
 .progress{height:5px;border-radius:var(--r-pill);background:var(--overlay);overflow:hidden}
 .download-progress-fill{height:100%;background:var(--accent);border-radius:var(--r-pill)}
@@ -1154,6 +1160,13 @@ td.num-r{text-align:right;font-variant-numeric:tabular-nums}
 .proxy-row .select{max-width:220px}
 .proxy-row .input{flex:1;min-width:200px}
 .proxy-hint{font-size:var(--fs-11);color:var(--text-3);margin:6px 0 0}
+.proxy-row #proxy-label{flex:0 1 160px;min-width:120px}
+.proxy-list{display:grid;gap:var(--s-2);margin-top:var(--s-3)}
+.proxy-item{display:flex;align-items:center;gap:var(--s-3);padding:12px;border:1px solid var(--line);border-radius:var(--r-md)}
+.proxy-item.active{border-color:var(--accent)}
+.proxy-details{display:flex;flex:1;min-width:0;flex-direction:column;gap:4px;overflow-wrap:anywhere}
+.proxy-item .btn{flex-shrink:0;white-space:nowrap}
+.proxy-item .proxy-connected{color:var(--success);background:var(--success-soft);opacity:1}
 
 /* ============================================================
    13 · 1.2.2 迅雷风格下载列表

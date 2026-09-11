@@ -104,7 +104,7 @@ func main() {
 	}
 	nodeName, err := os.Hostname()
 	if err != nil || strings.TrimSpace(nodeName) == "" {
-		nodeName = "Telegram Downloader"
+		nodeName = "Teldeck"
 	}
 	dependencies.Context = ctx
 	dependencies.Telegram = telegramService

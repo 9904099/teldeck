@@ -21,6 +21,7 @@ const (
 	StatusCompleted            Status = "completed"
 	StatusFailed               Status = "failed"
 	StatusRetryWait            Status = "retry_wait"
+	StatusNetworkWait          Status = "network_wait"
 	StatusCanceled             Status = "canceled"
 	StatusBlockedSourceChanged Status = "blocked_source_changed"
 )
@@ -85,6 +86,10 @@ func Open(path string) (*Store, error) {
 			db.Close()
 			return nil, err
 		}
+	}
+	if _, err := db.Exec(networkSchema); err != nil {
+		db.Close()
+		return nil, err
 	}
 	return &Store{db: db}, nil
 }
@@ -171,7 +176,7 @@ func (s *Store) SetDownloadLocationUnlessActive(ctx context.Context, rootKey, ro
 	}
 	defer tx.Rollback()
 	var count int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM downloads WHERE status IN ('running','queued','retry_wait')`).Scan(&count); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM downloads WHERE status IN ('running','queued','retry_wait','network_wait')`).Scan(&count); err != nil {
 		return err
 	}
 	if count != 0 {
@@ -243,7 +248,7 @@ func (s *Store) DeleteInactiveForAccount(ctx context.Context, accountID string, 
 	}
 	defer tx.Rollback()
 	for _, id := range ids {
-		task, err := scanTask(tx.QueryRowContext(ctx, selectColumns+` WHERE id=? AND account_id=? AND status NOT IN (?, ?)`, id, accountID, StatusRunning, StatusRetryWait))
+		task, err := scanTask(tx.QueryRowContext(ctx, selectColumns+` WHERE id=? AND account_id=? AND status NOT IN (?, ?, ?)`, id, accountID, StatusRunning, StatusRetryWait, StatusNetworkWait))
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return fmt.Errorf("inactive download task %q not found", id)
@@ -253,7 +258,7 @@ func (s *Store) DeleteInactiveForAccount(ctx context.Context, accountID string, 
 		if _, err := tx.ExecContext(ctx, `UPDATE media SET downloaded=0 WHERE account_id=? AND chat_id=? AND message_id=?`, task.AccountID, task.ChatID, task.MessageID); err != nil && !strings.Contains(strings.ToLower(err.Error()), "no such table") {
 			return err
 		}
-		result, err := tx.ExecContext(ctx, `DELETE FROM downloads WHERE id=? AND account_id=? AND status NOT IN (?, ?)`, id, accountID, StatusRunning, StatusRetryWait)
+		result, err := tx.ExecContext(ctx, `DELETE FROM downloads WHERE id=? AND account_id=? AND status NOT IN (?, ?, ?)`, id, accountID, StatusRunning, StatusRetryWait, StatusNetworkWait)
 		if err != nil {
 			return err
 		}
@@ -277,7 +282,7 @@ func (s *Store) DeleteInactive(ctx context.Context, ids []string) error {
 	}
 	defer tx.Rollback()
 	for _, id := range ids {
-		task, err := scanTask(tx.QueryRowContext(ctx, selectColumns+` WHERE id=? AND status NOT IN (?, ?)`, id, StatusRunning, StatusRetryWait))
+		task, err := scanTask(tx.QueryRowContext(ctx, selectColumns+` WHERE id=? AND status NOT IN (?, ?, ?)`, id, StatusRunning, StatusRetryWait, StatusNetworkWait))
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return fmt.Errorf("inactive download task %q not found", id)
@@ -287,7 +292,7 @@ func (s *Store) DeleteInactive(ctx context.Context, ids []string) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE media SET downloaded=0 WHERE account_id=? AND chat_id=? AND message_id=?`, task.AccountID, task.ChatID, task.MessageID); err != nil && !strings.Contains(strings.ToLower(err.Error()), "no such table") {
 			return err
 		}
-		result, err := tx.ExecContext(ctx, `DELETE FROM downloads WHERE id=? AND status NOT IN (?, ?)`, id, StatusRunning, StatusRetryWait)
+		result, err := tx.ExecContext(ctx, `DELETE FROM downloads WHERE id=? AND status NOT IN (?, ?, ?)`, id, StatusRunning, StatusRetryWait, StatusNetworkWait)
 		if err != nil {
 			return err
 		}
@@ -350,6 +355,16 @@ func (s *Store) RequeueRunning(ctx context.Context, id string) (bool, error) {
 	return n == 1, err
 }
 
+// FailRunning preserves a user transition racing the worker's error handling.
+func (s *Store) FailRunning(ctx context.Context, id, lastError string) (bool, error) {
+	result, err := s.db.ExecContext(ctx, `UPDATE downloads SET status = ?, last_error = ?, updated_at = ? WHERE id = ? AND status = ?`, StatusFailed, lastError, time.Now().UTC().Format(time.RFC3339Nano), id, StatusRunning)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
 func (s *Store) SetStatus(ctx context.Context, id string, status Status, lastError string) error {
 	result, err := s.db.ExecContext(ctx, `UPDATE downloads SET status = ?, last_error = ?, updated_at = ? WHERE id = ?`, status, lastError, time.Now().UTC().Format(time.RFC3339Nano), id)
 	if err != nil {
@@ -367,7 +382,7 @@ func (s *Store) SetStatus(ctx context.Context, id string, status Status, lastErr
 
 func (s *Store) ClaimNext(ctx context.Context) (Task, bool, error) {
 	row := s.db.QueryRowContext(ctx, `UPDATE downloads SET status = ?, last_error = '', updated_at = ?
-		WHERE id = (SELECT id FROM downloads WHERE status = ? ORDER BY priority DESC, seq ASC LIMIT 1)
+		WHERE id = (SELECT id FROM downloads WHERE status = ? AND NOT EXISTS (SELECT 1 FROM download_network_circuits c WHERE c.account_id=downloads.account_id) ORDER BY priority DESC, seq ASC LIMIT 1)
 		AND status = ? RETURNING `+selectColumnsReturning,
 		StatusRunning, time.Now().UTC().Format(time.RFC3339Nano), StatusQueued, StatusQueued)
 	task, err := scanTask(row)
@@ -385,8 +400,19 @@ func (s *Store) Retry(ctx context.Context, id string) error {
 	return s.transitionToQueued(ctx, id, []Status{StatusFailed, StatusCanceled, StatusBlockedSourceChanged})
 }
 
-func (s *Store) ScheduleRetry(ctx context.Context, id, lastError string, retryLimit int) (bool, error) {
-	result, err := s.db.ExecContext(ctx, `UPDATE downloads SET status = ?, last_error = ?, retry_count = retry_count + 1, updated_at = ? WHERE id = ? AND status = ? AND retry_count < ?`, StatusRetryWait, lastError, time.Now().UTC().Format(time.RFC3339Nano), id, StatusRunning, retryLimit)
+func (s *Store) ScheduleRetry(ctx context.Context, id, lastError string, retryLimit int) (Task, bool, error) {
+	row := s.db.QueryRowContext(ctx, `UPDATE downloads SET status = ?, last_error = ?, retry_count = retry_count + 1, updated_at = ? WHERE id = ? AND status = ? AND retry_count < ? RETURNING `+selectColumnsReturning, StatusRetryWait, lastError, time.Now().UTC().Format(time.RFC3339Nano), id, StatusRunning, retryLimit)
+	task, err := scanTask(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Task{}, false, nil
+	}
+	return task, err == nil, err
+}
+
+// ReleaseRetry releases only the exact scheduled attempt. A stale timer must
+// neither resume a user's paused task nor release a newer retry early.
+func (s *Store) ReleaseRetry(ctx context.Context, task Task) (bool, error) {
+	result, err := s.db.ExecContext(ctx, `UPDATE downloads SET status = ?, last_error = '', updated_at = ? WHERE id = ? AND status = ? AND retry_count = ? AND updated_at = ?`, StatusQueued, time.Now().UTC().Format(time.RFC3339Nano), task.ID, StatusRetryWait, task.RetryCount, task.UpdatedAt.UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return false, err
 	}

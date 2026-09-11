@@ -34,4 +34,4 @@ networks:
   default:
     ipam:
       config:
-        - subnet: 203.0.113.10/24
+        - subnet: 203.0.113.0/24

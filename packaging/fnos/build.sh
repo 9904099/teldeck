@@ -34,6 +34,8 @@ for item in app cmd config wizard manifest ICON.PNG ICON_256.PNG; do
   cp -a "${SCRIPT_DIR}/${item}" "${STAGE_DIR}/"
 done
 rm -f "${STAGE_DIR}/app/server/.gitkeep"
+cp "${PROJECT_DIR}/LICENSE" "${STAGE_DIR}/app/LICENSE"
+cp "${PROJECT_DIR}/THIRD_PARTY_NOTICES.md" "${STAGE_DIR}/app/THIRD_PARTY_NOTICES.md"
 chmod -R u=rwX,go=rX "${STAGE_DIR}"
 chmod 644 "${STAGE_DIR}/manifest" "${STAGE_DIR}/ICON.PNG" "${STAGE_DIR}/ICON_256.PNG" \
   "${STAGE_DIR}/config/"* "${STAGE_DIR}/wizard/"* \
