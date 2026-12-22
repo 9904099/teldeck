@@ -1,177 +1,83 @@
 # Teldeck
 
-**Teldeck** 是一款基于 Go 与 `gotd/td` 构建的自托管 Telegram 高速媒体检索、预览与断点续传下载工作站。单二进制内嵌纯静态 Web 界面与纯 Go SQLite 存储，支持 **Linux / macOS / Windows 单文件运行**、**Docker Compose 部署** 以及 **飞牛 fnOS 原生应用中心安装包（`.fpk`）**。
+**Teldeck** 是一款跨平台原生互联的自托管 Telegram 高速媒体检索、预览与断点续传下载系统。底层共享纯 Go MTProto 跨 DC 多连接并行分片下载内核，前端按平台采用**各操作系统纯原生界面开发（非 WebView 套壳）**，并支持**本机独立下载与远程节点（飞牛 fnOS / Windows 电脑）一键随时切换操控**。
 
 ---
 
-## 核心特性
+## 平台矩阵与原生架构
 
-- **PC 迅雷桌面风 + 手机 H5 双端自适应界面（2.0 全新设计）**
-  - **桌面端**：经典三栏传输工作台、新建单个/批量下载配置弹窗（支持改名、选目录、平铺存储、插队优先、添加后暂停）、右键上下文任务菜单、底部实时 SVG 速度曲线状态栏、快捷并发/限速浮层与磁盘剩余空间仪表。
-  - **手机 H5 端**：适配 `100dvh` 与全面屏安全区（`safe-area-inset`）、底部 6 入口导航栏、主从对话抽屉、紧凑媒体卡片流与移动端底部动作抽屉（Bottom Sheet）。
-- **跨 DC 多连接并行分片高速下载**
-  - 按 Telegram 数据中心（DC）动态维护 4 连接 MTProto 下载池（`512 KiB` 分片并行流水线），彻底解决跨 DC 大文件限速或 `0 B/s` 卡死问题。
-  - 支持运行时动态调整并发任务数（1–8）、单文件并行分片数与全局限速，实时写入持久化配置无需重启。
-- **可靠的断点续传与源完整性校验**
-  - 下载过程写入 `.part` 临时文件并在 SQLite 落盘偏移；进程重启、断电或容器重建后自动按实际落盘长度续传。
-  - 续传时通过 `Chat ID + Message ID` 自动刷新 Telegram 文件引用并校验文件大小/身份，拒绝拼接被篡改或已替换的源文件。
-- **按层级懒加载目录选择器与飞牛多共享根集成**
-  - 目录树按层级实时懒加载（`/api/download-directories/children`），支持万级媒体目录秒开、面包屑导航、快速筛选与新建/删除空子目录。
-  - 在飞牛 fnOS 原生环境下支持通过官方 SDK 授权多个飞牛共享文件夹，安全删除支持「仅移除任务记录」与「同时删除本地已下载文件」（带崩溃恢复 Journal）。
-- **会话自动增量索引与在线流媒体预览**
-  - 点击群组、频道、私聊或 Forum Topic 即刻展示本地时间线并在后台串行增量回填，支持按关键词、媒体类型、大小区间、日期与下载状态毫秒级筛选。
-  - 支持图片缩略图视口懒加载队列与长视频 HTTP `Range` 拖动播放（已完成任务自动优先复用本地磁盘文件）。
-- **应用级代理管理与默认安全加固**
-  - 内置应用级 `SOCKS5 / HTTP` 代理池，支持连通性测速探测、一键切换代理或直连，无需逐个账号重复配置。
-  - 非回环监听强制启用管理员认证（`0600` bcrypt 哈希）、TLS、HSTS、`__Host-` Secure Cookie、CSRF Token 与精确 `Origin` 校验。
-
----
-
-## 快速开始
-
-### 方式一：单二进制本地启动（Linux / macOS / Windows）
-
-仅绑定本机回环地址 `127.0.0.1:8787` 时无需配置 TLS 证书即可开箱体验：
-
-```bash
-# 编译当前平台二进制
-make build
-
-# 启动（仅本机浏览器访问 http://127.0.0.1:8787）
-./dist/teldeck \
-  --listen 127.0.0.1:8787 \
-  --data-dir ./runtime/data \
-  --download-dir ./runtime/downloads
-```
-
-若需在局域网或服务器上监听非回环地址（如 `0.0.0.0:18787`），Teldeck 强制要求配置管理员密码哈希、精确 HTTPS Origin 与 TLS 证书（详见 [运行手册](./docs/runbook.md)）：
-
-```bash
-install -d -m 0700 ./runtime/data/auth ./runtime/data/tls
-
-# 1. 生成管理员密码 bcrypt 哈希（12–72 位 ASCII 字符）
-read -rsp 'Admin password (12-72 chars): ' TELDECK_ADMIN_PASSWORD; printf '\n'
-printf '%s\n' "$TELDECK_ADMIN_PASSWORD" | ./dist/teldeck hash-password > ./runtime/data/auth/password.bcrypt
-unset TELDECK_ADMIN_PASSWORD
-chmod 0600 ./runtime/data/auth/password.bcrypt
-
-# 2. 生成自签名 TLS 证书（以局域网 IP 192.168.1.100 为例）
-openssl req -x509 -newkey rsa:3072 -sha256 -days 825 -nodes \
-  -keyout ./runtime/data/tls/server.key -out ./runtime/data/tls/server.crt \
-  -subj '/CN=192.168.1.100' -addext 'subjectAltName=IP:192.168.1.100'
-chmod 0600 ./runtime/data/tls/server.key
-
-# 3. 启动 HTTPS 服务
-./dist/teldeck \
-  --listen 0.0.0.0:18787 \
-  --data-dir ./runtime/data \
-  --download-dir ./runtime/downloads \
-  --auth-username admin \
-  --auth-password-hash-file ./runtime/data/auth/password.bcrypt \
-  --auth-allowed-origin https://192.168.1.100:18787 \
-  --auth-secure-cookie \
-  --tls-cert-file ./runtime/data/tls/server.crt \
-  --tls-key-file ./runtime/data/tls/server.key
-```
-
----
-
-### 方式二：Docker Compose 部署
-
-1. 按上方步骤在 `./runtime/data/auth/password.bcrypt` 与 `./runtime/data/tls/server.{crt,key}` 准备好密码哈希和证书（注意容器默认以 `1000:1000` 运行，确保文件属主匹配 `TELDECK_UID:TELDECK_GID`）。
-2. 启动容器：
-
-```bash
-export TELDECK_BIND_ADDRESS=0.0.0.0
-export TELDECK_PORT=18787
-export TELDECK_AUTH_ALLOWED_ORIGIN=https://192.168.1.100:18787
-
-docker compose up -d --build
-```
-
----
-
-### 方式三：飞牛 fnOS 原生应用中心安装（`.fpk`）
-
-Teldeck 提供原生飞牛 fnOS 安装包，无需 Docker，以独立系统包用户 `teldeck` 运行并原生对接飞牛共享文件夹授权选择器：
-
-1. 从 [GitHub Releases](https://github.com/9904099/teldeck/releases) 下载 `Teldeck_<version>_x86.fpk`（或本地执行 `FNPACK_FLAGS="--nosign" make fnos-package` 构建）。
-2. 打开飞牛 fnOS **应用中心 → 手动安装**，上传 `.fpk` 文件。
-3. 在安装向导中填写：
-   - **HTTPS 管理端口**：默认 `18787`（范围 `1024–65535`）。
-   - **管理入口 Origin**：与您浏览器实际访问地址逐字符一致的 HTTPS Origin（如局域网直连 `https://192.168.1.100:18787`，或经反向代理后的 `https://teldeck.example.com`）。
-   - **允许嵌入的飞牛桌面 Origin（可选）**：若需在飞牛 HTTPS 桌面内通过 iframe 直接打开，填写飞牛桌面的 HTTPS Origin（如 `https://nas.example.com`）；留空则禁止外部嵌入。
-   - **管理员密码**：12–72 位 ASCII 可打印字符（默认管理员用户名 `admin`）。
-4. 如需使用域名与反向代理访问，可参考 [packaging/fnos/README.md](./packaging/fnos/README.md) 及 OpenResty 配置模板 [teldeck.example.com.conf](./packaging/fnos/openresty/teldeck.example.com.conf)。
-
----
-
-## Telegram 账号首次配置
-
-1. 登录 Teldeck Web 界面后进入 **设置**。
-2. 如所在网络环境需要代理才能连接 Telegram，先在 **应用代理** 卡片中添加并启用 `socks5://` 或 `http://` 代理（支持一键测速探测）。
-3. 前往 [https://my.telegram.org](https://my.telegram.org) 申请您的 Telegram `API ID` 与 `API Hash`。
-4. 在 **设置 → 账号 → 新增 Telegram 账号** 中填入 `API ID` 与 `API Hash`，使用 Telegram 手机端扫码（或手机号验证码 + 两步验证密码）完成授权。所有凭据与 Session 仅以 `0600` 权限保存在您的本地数据目录中。
-
----
-
-## 配置参数参考
-
-所有参数均支持命令行 Flag 与环境变量（优先读取 `TELDECK_*`，同时向后兼容旧版 `TMD_*` 环境变量；命令行 Flag 优先级最高）：
-
-| 命令行参数 | 环境变量（兼容 `TMD_*`） | 默认值 | 说明 |
+| 平台 | 技术栈（纯系统原生） | 发行产物 | 核心能力 |
 | --- | --- | --- | --- |
-| `--listen` | `TELDECK_LISTEN` | `127.0.0.1:8787` | Web UI 与管理 API 监听地址 |
-| `--remote-listen` | `TELDECK_REMOTE_LISTEN` | 空（关闭） | 可选的已配对移动客户端 API 监听地址 |
-| `--data-dir` | `TELDECK_DATA_DIR` | `./data` | 持久化状态目录（SQLite、Session、凭据，自动收紧为 `0700`） |
-| `--download-dir` | `TELDECK_DOWNLOAD_DIR` | `./downloads` | 默认下载根目录 |
-| `--max-concurrent` | `TELDECK_MAX_CONCURRENT` | `2` | 同时下载任务数（`1–8`，可在 Web UI 动态调整） |
-| `--retry-limit` | `TELDECK_RETRY_LIMIT` | `3` | 单任务自动重试上限（`0–10`） |
-| `--speed-limit` | `TELDECK_SPEED_LIMIT` | `0` | 单任务限速（字节/秒，`0` 为不限速；全局限速可在 Web UI 设置） |
-| `--auth-username` | `TELDECK_AUTH_USERNAME` | 空 | 应用管理员用户名（非回环监听必填） |
-| `--auth-password-hash-file` | `TELDECK_AUTH_PASSWORD_HASH_FILE` | 空 | `0600` 权限的 bcrypt 密码哈希文件路径 |
-| `--auth-allowed-origin` | `TELDECK_AUTH_ALLOWED_ORIGIN` | 空 | 允许提交登录请求的精确浏览器 Origin |
-| `--frame-ancestor` | `TELDECK_FRAME_ANCESTOR` | 空 | 可选允许通过 iframe 嵌入本应用的精确 HTTPS Origin |
-| `--auth-secure-cookie` | `TELDECK_AUTH_SECURE_COOKIE` | `false` | 启用 HTTPS `__Host-` Secure Cookie（非回环监听强制 `true`） |
-| `--tls-cert-file` | `TELDECK_TLS_CERT_FILE` | 空 | TLS 证书文件路径（非回环监听必填） |
-| `--tls-key-file` | `TELDECK_TLS_KEY_FILE` | 空 | `0600` 权限的 TLS 私钥文件路径（非回环监听必填） |
+| **Windows 桌面端** | `C# (.NET 8) + WPF` 原生桌面窗口 + 内置 Go 下载内核 | `Teldeck-Windows-x64.exe`（单文件免安装） | Windows 10/11 原生文件夹选择器（任意切盘 `C:\` / `D:\` / `E:\` / 桌面）、资源管理器定位文件、系统托盘常驻、右键任务菜单；既可本地下载，也可关联远程飞牛，或开启被控让手机连接本机 |
+| **Android 移动端** | `Android SDK 34` 原生视图 + 内置 `arm64-v8a` Go 下载内核 + 前台传输服务 | `Teldeck-Android-arm64.apk` | **双模随时切换**：不连远程时独立作为手机本地高速下载器；关联飞牛 NAS 或 Windows 电脑后，顶部一键切换，直接远程浏览会话/媒体并下载到飞牛或电脑硬盘 |
+| **飞牛 fnOS / Linux NAS 服务端** | 纯静态 Go 服务端 + Web 管理台（仅面向无桌面 NAS） | `Teldeck_<version>_x86.fpk` / Docker 镜像 | 飞牛应用中心原生安装运行、飞牛多共享目录授权、生成 5 分钟一次性配对码供 Android / Windows 原生客户端远程直控 |
 
 ---
 
-## 安全与合规说明
+## 核心亮点
 
-- **严格遵循权限边界**：Teldeck 仅读取您本人登录 Telegram 账号有权访问的聊天与媒体，**不提供任何绕过 Telegram 内容保护（`noforwards`）、付费内容、Secret Chat 或自毁媒体的能力**。
-- **零明文落盘与防越权**：不提供默认管理员密码，不接受环境变量传入明文密码；下载目录解析严格拒绝路径穿越（`..`）与符号链接逃逸。
-- **建议访问方式**：请勿在未配置强密码与 TLS 的情况下将端口暴露至不可信网络；建议调高并发前留意 Telegram 官方 FloodWait 限制。
+- **拒绝写死目录沙箱，多系统任意选盘选目录**
+  - **Windows / Android / 独立主机**：彻底解耦飞牛目录限制，支持自由选择任意盘符（`C:\`、`D:\`、`E:\` 等）与任意系统文件夹，自动检测各分区真实剩余容量。
+  - **飞牛 fnOS 专属模式**：仅在飞牛原生环境下按需启用飞牛共享文件夹安全授权。
+- **本机 ↔ 远程节点（飞牛 NAS / Windows）自由切换**
+  - 在飞牛 NAS 或 Windows 客户端点击 **「生成 5 分钟一次性配对码」**，Android（或另一台 Windows）仅需填入地址与配对码即可完成关联（无需在控制端重复登录 Telegram）。
+  - 关联后**本机与多个远程节点并存，顶部一键秒切**：切到「飞牛 NAS」即直接浏览飞牛上的频道/群组/媒体并把文件下载到飞牛磁盘；切回「本机」即操作手机或电脑本地下载队列。
+- **跨 DC 多连接并行分片高速引擎**
+  - 按 Telegram 数据中心（DC）动态维护 4 连接 MTProto 下载池（`512 KiB` 并行分片），支持运行时热调节同时下载数（1–8）、并行分片数（1–16）与全局限速。
+  - `.part` 临时文件与 SQLite 偏移实时落盘，断网、重启后自动校验源文件完整性并无缝断点续传。
+- **应用级 `SOCKS5 / HTTP` 代理与默认安全加固**
+  - 内置应用级代理池（测速探测、一键切换代理或直连）；服务端非回环监听强制 TLS、管理员 `0600` bcrypt 认证、`__Host-` Secure Cookie、CSRF 与精确 `Origin` 校验。
 
 ---
 
-## 开发、跨平台编译与测试
+## 快速使用指南
 
-前置工具链：Go 1.24+（编译与后端测试）、Node.js 20+（前端交互回归测试）、Python 3.10+（飞牛打包契约测试）。
+### 1. Windows 原生桌面客户端
+
+直接下载运行单文件 **`Teldeck-Windows-x64.exe`**（内置全部运行时与下载内核，无需额外安装 `.NET` 或浏览器控件）：
+- **本机使用**：进入「系统设置」按需配置代理并扫码登录 Telegram；新建下载或更改目录时直接弹出 **Windows 原生文件夹选择对话框**，可任意选择 `C:\`、`D:\`、`E:\` 等任意目录；下载完成后支持右键「在资源管理器中定位文件」。
+- **让手机远程控制这台 Windows**：进入「远程互联」勾选 **开启本机远程被控 API 服务（默认端口 `18788`）**，点击「生成本机一次性配对码」，在 Android 端填入显示的局域网/组网地址与配对码即可。
+- **从 Windows 远程控制飞牛 NAS**：点击右上角 **「+ 关联飞牛/远程」**，输入飞牛地址与配对码后即可在顶部随时切换「💻 本机」与「🖥️ 飞牛 NAS」。
+
+### 2. Android 原生移动客户端
+
+安装 **`Teldeck-Android-arm64.apk`**：
+- **不连飞牛（手机本地下载）**：默认处于 **「📱 本机」** 模式，内置 ARM64 下载内核自动启动，在「互联/设置」配置代理并登录 Telegram 后即可直接把媒体高速下载到手机本地存储。
+- **关联飞牛 NAS 或 Windows 电脑**：点击顶部 **「📱 本机 ▾」→「关联新的远程节点」**（或在「互联/设置」点击关联），输入飞牛 HTTPS 地址（或局域网/Tailscale/EasyTier 地址）与 16 位一次性配对码。
+- **双端自由切换**：关联成功后，随时点击顶部节点按钮即可在 **「📱 本机」**、**「🖥️ 飞牛 NAS」**、**「💻 Windows 电脑」** 之间一键来回切换。
+
+### 3. 飞牛 fnOS 原生包与 Docker 服务端部署
+
+- **飞牛 fnOS 原生安装**：在飞牛 **应用中心 → 手动安装** 上传 `Teldeck_<version>_x86.fpk`，按向导设置端口、HTTPS Origin 与管理员密码（详见 [packaging/fnos/README.md](./packaging/fnos/README.md)）。
+- **Docker Compose 部署**：参见 [compose.yaml](./compose.yaml) 与 [运行手册](./docs/runbook.md)。
+
+---
+
+## 从源码构建全部原生端
+
+前置环境：Go 1.24+、.NET 8 SDK（编译 Windows 原生 WPF 客户端）、JDK 17 + Android SDK Platform 34 / Build-Tools 34.0.0（编译 Android 原生 APK）。
 
 ```bash
-# 运行 Go 单元测试、go vet 与本地构建
+# 1. 运行核心引擎测试与静态检查
 make verify
 
-# 一键交叉编译 Linux (amd64/arm64)、macOS (arm64)、Windows (amd64)
-make cross-build
+# 2. 构建 Windows 原生单文件桌面客户端 -> dist/Teldeck-Windows-x64.exe
+make windows-native
 
-# 运行前端交互与性能回归测试
-for t in tests/*.cjs; do
-  [ "$(basename "$t")" = "proxy_ui_helpers.cjs" ] && continue
-  node --test "$t"
-done
+# 3. 构建 Android 原生移动客户端 -> dist/Teldeck-Android-arm64.apk
+make android-apk
 
-# 运行飞牛 fnOS 打包契约测试
-make fnos-contract
+# 4. 构建飞牛 fnOS 原生安装包 -> packaging/fnos/Teldeck_<version>_x86.fpk
+FNPACK_FLAGS="--nosign" make fnos-package
 ```
 
-更多设计与运维细节请参阅：
-- [架构决策记录 (ADR)](./docs/architecture.md)
-- [产品需求与安全边界](./docs/requirements.md)
-- [运行、备份与回滚手册](./docs/runbook.md)
-- [贡献指南](./CONTRIBUTING.md) · [安全策略](./SECURITY.md) · [更新日志](./CHANGELOG.md)
+仓库目录结构：
+- `cmd/teldeck/`、`internal/`：共享 Go MTProto 高速下载内核、全功能远程控制协议与 NAS 服务端
+- `clients/windows/`：Windows 原生 `.NET 8 WPF` 桌面客户端源码
+- `clients/android/`：Android 原生移动客户端源码与无 Gradle 纯 SDK 确定性构建脚本
+- `packaging/fnos/`：飞牛 fnOS 原生应用中心 FPK 打包清单与生命周期脚本
+
+更多文档：[架构决策](./docs/architecture.md) · [需求与安全边界](./docs/requirements.md) · [运行与备份手册](./docs/runbook.md) · [贡献指南](./CONTRIBUTING.md) · [安全策略](./SECURITY.md) · [更新日志](./CHANGELOG.md)
 
 ---
 

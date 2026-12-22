@@ -24,6 +24,8 @@ type Config struct {
 	AuthSecureCookie     bool
 	TLSCertFile          string
 	TLSKeyFile           string
+	RestrictDownloadDir  bool
+	DNSServers           string
 }
 
 func Parse(args []string, getenv func(string) string) (Config, error) {
@@ -69,6 +71,14 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 		}
 		cfg.AuthSecureCookie = value
 	}
+	if raw, key := envLookup(getenv, "RESTRICT_DOWNLOAD_DIR"); raw != "" {
+		value, err := strconv.ParseBool(raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.RestrictDownloadDir = value
+	}
+	cfg.DNSServers = envTrimmed(getenv, "DNS_SERVERS")
 	fs := flag.NewFlagSet("teldeck", flag.ContinueOnError)
 	fs.StringVar(&cfg.Listen, "listen", cfg.Listen, "HTTP listen address")
 	fs.StringVar(&cfg.RemoteListen, "remote-listen", cfg.RemoteListen, "optional HTTP listen address for the mobile remote API")
@@ -84,6 +94,8 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	fs.BoolVar(&cfg.AuthSecureCookie, "auth-secure-cookie", cfg.AuthSecureCookie, "mark the application session cookie Secure (requires HTTPS)")
 	fs.StringVar(&cfg.TLSCertFile, "tls-cert-file", cfg.TLSCertFile, "TLS certificate file")
 	fs.StringVar(&cfg.TLSKeyFile, "tls-key-file", cfg.TLSKeyFile, "owner-only TLS private key file")
+	fs.BoolVar(&cfg.RestrictDownloadDir, "restrict-download-dir", cfg.RestrictDownloadDir, "restrict downloads strictly to --download-dir")
+	fs.StringVar(&cfg.DNSServers, "dns-servers", cfg.DNSServers, "optional comma-separated DNS servers (host:port)")
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
 	}

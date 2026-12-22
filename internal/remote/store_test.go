@@ -62,3 +62,26 @@ func TestExpiredPairingCodeCannotBeClaimed(t *testing.T) {
 		t.Fatal("expired pairing code was accepted")
 	}
 }
+
+func TestPairingCodeAllowsCodeOnlyClaimWithoutLocalTelegramLogin(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "remote.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	ctx := context.Background()
+	pairing, err := store.CreatePairing(ctx, "primary", 10001, "Teldeck Host", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, device, err := store.Claim(ctx, pairing.Code, "Android Client", 0)
+	if err != nil {
+		t.Fatalf("code-only claim failed: %v", err)
+	}
+	if token == "" || device.AccountID != "primary" || device.UserID != 10001 {
+		t.Fatalf("unexpected claimed device: %+v", device)
+	}
+	if _, _, err := store.Claim(ctx, pairing.Code, "Second Client", 0); err == nil {
+		t.Fatal("single-use pairing code was reused")
+	}
+}

@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   release:
-    name: Build Binaries, fnOS Package & Publish Release
+    name: Build Native Windows EXE, Native Android APK, Server Binaries & Release
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -22,12 +22,28 @@ jobs:
         with:
           go-version: '1.24.x'
 
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Setup Java 17 & Android SDK 34
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK Build-Tools 34
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-34 build-tools;34.0.0'
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '20'
 
-      - name: Verify Go, UI & fnOS Packaging Contracts
+      - name: Verify Test Suites
         run: |
           go vet ./...
           go test -race ./...
@@ -37,16 +53,20 @@ jobs:
             node --test "$t"
           done
 
-      - name: Build Cross-Platform Archives
+      - name: Build Native Clients & Server Archives
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          make cross-build VERSION="${VERSION}"
           mkdir -p release-assets
+          make windows-native VERSION="${VERSION}" DOTNET=dotnet
+          make android-apk VERSION="${VERSION}"
+          cp dist/Teldeck-Windows-x64.exe "release-assets/Teldeck-Windows-x64-${VERSION}.exe"
+          cp dist/Teldeck-Android-arm64.apk "release-assets/Teldeck-Android-arm64-${VERSION}.apk"
+
+          make cross-build VERSION="${VERSION}"
           cp LICENSE README.md CHANGELOG.md dist/
-          tar -C dist -czf "release-assets/teldeck_${VERSION}_linux_amd64.tar.gz" teldeck-linux-amd64 LICENSE README.md CHANGELOG.md
-          tar -C dist -czf "release-assets/teldeck_${VERSION}_linux_arm64.tar.gz" teldeck-linux-arm64 LICENSE README.md CHANGELOG.md
-          tar -C dist -czf "release-assets/teldeck_${VERSION}_darwin_arm64.tar.gz" teldeck-darwin-arm64 LICENSE README.md CHANGELOG.md
-          (cd dist && zip -q "../release-assets/teldeck_${VERSION}_windows_amd64.zip" teldeck-windows-amd64.exe LICENSE README.md CHANGELOG.md)
+          tar -C dist -czf "release-assets/teldeck-server_${VERSION}_linux_amd64.tar.gz" teldeck-linux-amd64 LICENSE README.md CHANGELOG.md
+          tar -C dist -czf "release-assets/teldeck-server_${VERSION}_linux_arm64.tar.gz" teldeck-linux-arm64 LICENSE README.md CHANGELOG.md
+          tar -C dist -czf "release-assets/teldeck-server_${VERSION}_darwin_arm64.tar.gz" teldeck-darwin-arm64 LICENSE README.md CHANGELOG.md
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
 
       - name: Build fnOS Native FPK (when fnpack URL is configured)
@@ -54,7 +74,6 @@ jobs:
           FNPACK_DOWNLOAD_URL: ${{ vars.FNPACK_DOWNLOAD_URL }}
         run: |
           if [ -z "${FNPACK_DOWNLOAD_URL}" ]; then
-            echo "FNPACK_DOWNLOAD_URL repository variable not set; skipping automated .fpk build (upload local Teldeck_<version>_x86.fpk or configure vars.FNPACK_DOWNLOAD_URL)."
             exit 0
           fi
           mkdir -p .tools
@@ -73,7 +92,7 @@ jobs:
           files: release-assets/*
 
   container:
-    name: Publish Multi-Arch GHCR Container Image
+    name: Publish Multi-Arch GHCR Server Container Image
     needs: release
     runs-on: ubuntu-latest
     steps:

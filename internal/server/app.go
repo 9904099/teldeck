@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -64,17 +65,18 @@ type DownloadRootProvider interface {
 }
 
 type Dependencies struct {
-	Context       context.Context
-	Queue         *queue.Store
-	Catalog       *catalog.Store
-	Remote        *remote.Store
-	Telegram      Telegram
-	Scheduler     Scheduler
-	DownloadDir   string
-	DownloadRoots DownloadRootProvider
-	Info          Info
-	Auth          *Authenticator
-	FrameAncestor string
+	Context              context.Context
+	Queue                *queue.Store
+	Catalog              *catalog.Store
+	Remote               *remote.Store
+	Telegram             Telegram
+	Scheduler            Scheduler
+	DownloadDir          string
+	DownloadRoots        DownloadRootProvider
+	AllowAnyDownloadRoot bool
+	Info                 Info
+	Auth                 *Authenticator
+	FrameAncestor        string
 }
 
 type App struct {
@@ -131,7 +133,14 @@ func NewApp(deps Dependencies) *App {
 		})
 	}
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": deps.Info.Version, "node_name": deps.Info.NodeName})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":         "ok",
+			"version":        deps.Info.Version,
+			"node_name":      deps.Info.NodeName,
+			"platform":       runtime.GOOS,
+			"fnos":           deps.DownloadRoots != nil,
+			"allow_any_root": deps.AllowAnyDownloadRoot,
+		})
 	})
 	mux.HandleFunc("GET /api/search", func(w http.ResponseWriter, r *http.Request) {
 		q := strings.TrimSpace(r.URL.Query().Get("q"))
@@ -186,7 +195,7 @@ func NewApp(deps Dependencies) *App {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"query": q, "results": results})
 	})
-	registerRemoteRoutes(mux, deps)
+	registerRemoteRoutes(mux, deps, conversationSyncs)
 	registerLibraryRoutes(mux, deps)
 	registerDownloadTuningRoutes(mux, deps)
 	mux.HandleFunc("GET /api/accounts", func(w http.ResponseWriter, _ *http.Request) {

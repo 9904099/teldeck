@@ -1,0 +1,1810 @@
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Microsoft.Win32;
+
+namespace Teldeck.Desktop;
+
+public sealed class MainWindow : Window
+{
+    private readonly DesktopSettings _settings;
+    private readonly LocalEngineHost _localEngine;
+    private readonly NodeProfile _localProfile;
+    private TrayHelper? _tray;
+    private bool _explicitExit;
+
+    private TeldeckApiClient _client;
+    private readonly DispatcherTimer _pollTimer;
+    private bool _pollBusy;
+
+    private string? _localAccountId;
+    private string _activeTab = "queue"; // queue, completed, chats, media, remote, settings
+    private string _currentLocalSaveDir = "";
+    private string _currentRemoteSubDir = "";
+
+    private List<DownloadTaskItem> _allTasks = new();
+    private readonly HashSet<string> _selectedTaskIds = new();
+    private string _taskSearchQuery = "";
+
+    private List<ChatItem> _chats = new();
+    private ChatItem? _selectedChat;
+    private List<MediaItem> _mediaItems = new();
+    private readonly HashSet<long> _checkedMediaIds = new();
+    private int _mediaOffset;
+    private int _mediaTotal;
+
+    // Persistent UI elements
+    private readonly StackPanel _nodeSwitcherPanel = new() { Orientation = Orientation.Horizontal };
+    private readonly Border _modeBanner = new() { Padding = new Thickness(14, 7, 14, 7), BorderThickness = new Thickness(0, 0, 0, 1) };
+    private readonly TextBlock _modeBannerText = new() { FontSize = 12.5, FontWeight = FontWeights.SemiBold };
+    private readonly TextBlock _topAccountBadge = new() { FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center };
+
+    private readonly Dictionary<string, Button> _navButtons = new();
+    private readonly TextBlock _navQueueCount = Theme.MakeLabel("0", 12, Theme.AccentHover, bold: true);
+    private readonly TextBlock _navDoneCount = Theme.MakeLabel("0", 12, Theme.TextSecondary, bold: true);
+    private readonly ContentControl _workspaceHost = new();
+
+    // Status bar elements
+    private readonly TextBlock _sbNodeText = Theme.MakeLabel("💻 本机", 12, Theme.AccentHover, bold: true);
+    private readonly TextBlock _sbDirText = Theme.MakeLabel("目录加载中…", 12, Theme.TextSecondary);
+    private readonly TextBlock _sbSpeedText = Theme.MakeLabel("0 B/s", 12.5, Theme.Accent, bold: true);
+    private readonly TextBlock _sbQueueText = Theme.MakeLabel("0 下载中 · 0 排队", 12, Theme.TextSecondary);
+    private readonly TextBlock _sbTuningText = Theme.MakeLabel("2×4 并发", 12, Theme.TextSecondary);
+    private readonly TextBlock _sbDiskText = Theme.MakeLabel("", 12, Theme.TextSecondary);
+
+    // Subview dynamic containers
+    private StackPanel? _taskRowsPanel;
+    private TextBlock? _dirPillLabel;
+    private StackPanel? _chatListPanel;
+    private StackPanel? _messageListPanel;
+    private TextBlock? _chatHeaderTitle;
+    private StackPanel? _mediaRowsPanel;
+    private ComboBox? _mediaChatCombo;
+    private TextBox? _mediaSearchBox;
+    private ComboBox? _mediaTypeCombo;
+    private ComboBox? _mediaStatusCombo;
+    private TextBlock? _mediaSummaryText;
+    private Image? _qrImageControl;
+    private TextBlock? _qrHintLabel;
+
+    public MainWindow(DesktopSettings settings, LocalEngineHost localEngine)
+    {
+        _settings = settings;
+        _localEngine = localEngine;
+        _currentLocalSaveDir = settings.LocalDefaultDownloadDir;
+
+        _localProfile = new NodeProfile
+        {
+            Id = "local",
+            Name = $"本机 ({Environment.MachineName})",
+            BaseUrl = _localEngine.BaseUrl,
+            TrustSelfSigned = true
+        };
+        var initialNode = ResolveActiveProfile();
+        _client = new TeldeckApiClient(initialNode);
+
+        Title = "Teldeck · 高速 Telegram 媒体下载器";
+        Width = 1280;
+        Height = 820;
+        MinWidth = 960;
+        MinHeight = 620;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        Background = Theme.BgWindow;
+        FontFamily = Theme.UiFont;
+        Theme.ApplyDarkTitleBar(this);
+
+        Content = BuildShell();
+
+        _tray = new TrayHelper(
+            onOpen: () => Dispatcher.Invoke(() =>
+            {
+                Show();
+                if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+                Activate();
+            }),
+            onExit: () => Dispatcher.Invoke(() =>
+            {
+                _explicitExit = true;
+                Close();
+            }));
+
+        _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.5) };
+        _pollTimer.Tick += async (_, _) => await PollTickAsync();
+
+        Loaded += async (_, _) =>
+        {
+            RenderNodeSwitcher();
+            await BootstrapCurrentNodeAsync();
+            _pollTimer.Start();
+        };
+
+        Closing += (_, e) =>
+        {
+            if (!_explicitExit && _settings.MinimizeToTray)
+            {
+                e.Cancel = true;
+                Hide();
+                _tray?.ShowBalloon("Teldeck 仍在后台运行", "下载任务继续执行中，双击托盘图标可恢复主窗口。");
+                return;
+            }
+            _pollTimer.Stop();
+            _tray?.Dispose();
+            _client.Dispose();
+        };
+
+        PreviewKeyDown += (_, e) =>
+        {
+            if ((Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control && e.Key == Key.K)
+            {
+                SwitchTab("media");
+                _mediaSearchBox?.Focus();
+                e.Handled = true;
+            }
+        };
+    }
+
+    private NodeProfile ResolveActiveProfile()
+    {
+        _localProfile.BaseUrl = _localEngine.BaseUrl;
+        if (_settings.ActiveNodeId == "local") return _localProfile;
+        return _settings.RemoteNodes.FirstOrDefault(n => n.Id == _settings.ActiveNodeId) ?? _localProfile;
+    }
+
+    private UIElement BuildShell()
+    {
+        var root = new Grid();
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(56) }); // Top bar
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // Node mode banner
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // Body
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(34) }); // Status bar
+
+        // 1. Top App Bar
+        var topBar = new Border
+        {
+            Background = Theme.BgBar,
+            BorderBrush = Theme.BorderSubtle,
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Padding = new Thickness(16, 0, 16, 0)
+        };
+        var topDock = new DockPanel { LastChildFill = false };
+
+        var logoRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 20, 0) };
+        logoRow.Children.Add(new Border
+        {
+            Background = Theme.Accent,
+            CornerRadius = new CornerRadius(7),
+            Width = 30,
+            Height = 30,
+            Margin = new Thickness(0, 0, 10, 0),
+            Child = new TextBlock { Text = "⚡", FontSize = 16, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+        });
+        var titleStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        titleStack.Children.Add(Theme.MakeLabel("Teldeck", 15, Theme.TextPrimary, bold: true));
+        titleStack.Children.Add(Theme.MakeLabel("Windows 原生工作站", 10.5, Theme.TextMuted));
+        logoRow.Children.Add(titleStack);
+        DockPanel.SetDock(logoRow, Dock.Left);
+        topDock.Children.Add(logoRow);
+
+        // Node Switcher (Local <-> fnOS / Remote Windows)
+        var switcherScroll = new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalAlignment = VerticalAlignment.Center,
+            Content = _nodeSwitcherPanel
+        };
+        DockPanel.SetDock(switcherScroll, Dock.Left);
+        topDock.Children.Add(switcherScroll);
+
+        // Right controls
+        var rightRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var refreshBtn = Theme.MakeButton("↻ 刷新", padding: new Thickness(10, 5, 10, 5));
+        refreshBtn.Margin = new Thickness(10, 0, 0, 0);
+        refreshBtn.Click += async (_, _) => await BootstrapCurrentNodeAsync();
+
+        var pairBtn = Theme.MakeButton("+ 关联飞牛/远程", "primary", new Thickness(11, 5, 11, 5));
+        pairBtn.Margin = new Thickness(10, 0, 0, 0);
+        pairBtn.Click += async (_, _) => await OpenPairRemoteDialogAsync();
+
+        _topAccountBadge.Foreground = Theme.TextSecondary;
+        rightRow.Children.Add(_topAccountBadge);
+        rightRow.Children.Add(refreshBtn);
+        rightRow.Children.Add(pairBtn);
+        DockPanel.SetDock(rightRow, Dock.Right);
+        topDock.Children.Add(rightRow);
+
+        topBar.Child = topDock;
+        Grid.SetRow(topBar, 0);
+        root.Children.Add(topBar);
+
+        // 2. Mode Banner
+        _modeBanner.BorderBrush = Theme.BorderSubtle;
+        _modeBanner.Child = _modeBannerText;
+        Grid.SetRow(_modeBanner, 1);
+        root.Children.Add(_modeBanner);
+
+        // 3. Body (Left Sidebar + Workspace)
+        var bodyGrid = new Grid();
+        bodyGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(210) });
+        bodyGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var sidebar = BuildSidebar();
+        Grid.SetColumn(sidebar, 0);
+        bodyGrid.Children.Add(sidebar);
+
+        _workspaceHost.Margin = new Thickness(0);
+        Grid.SetColumn(_workspaceHost, 1);
+        bodyGrid.Children.Add(_workspaceHost);
+
+        Grid.SetRow(bodyGrid, 2);
+        root.Children.Add(bodyGrid);
+
+        // 4. Bottom Xunlei Status Bar
+        var statusBar = new Border
+        {
+            Background = Theme.BgBar,
+            BorderBrush = Theme.BorderSubtle,
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Padding = new Thickness(14, 0, 14, 0)
+        };
+        var sbDock = new DockPanel();
+        var sbLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        sbLeft.Children.Add(_sbNodeText);
+        sbLeft.Children.Add(Theme.MakeLabel("  |  📁 ", 12, Theme.TextMuted));
+        var dirBtn = new Button
+        {
+            Content = _sbDirText,
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Cursor = Cursors.Hand,
+            ToolTip = "点击更改默认下载保存目录"
+        };
+        dirBtn.Click += async (_, _) => await ChooseDefaultDirectoryAsync();
+        sbLeft.Children.Add(dirBtn);
+        DockPanel.SetDock(sbLeft, Dock.Left);
+        sbDock.Children.Add(sbLeft);
+
+        var sbRight = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        sbRight.Children.Add(_sbSpeedText);
+        sbRight.Children.Add(Theme.MakeLabel("   ·   ", 12, Theme.TextMuted));
+        sbRight.Children.Add(_sbQueueText);
+        sbRight.Children.Add(Theme.MakeLabel("   ·   ⚡ ", 12, Theme.TextMuted));
+        sbRight.Children.Add(_sbTuningText);
+        sbRight.Children.Add(Theme.MakeLabel("   ", 12, Theme.TextMuted));
+        sbRight.Children.Add(_sbDiskText);
+        DockPanel.SetDock(sbRight, Dock.Right);
+        sbDock.Children.Add(sbRight);
+
+        statusBar.Child = sbDock;
+        Grid.SetRow(statusBar, 3);
+        root.Children.Add(statusBar);
+
+        return root;
+    }
+
+    private UIElement BuildSidebar()
+    {
+        var border = new Border
+        {
+            Background = Theme.BgSidebar,
+            BorderBrush = Theme.BorderSubtle,
+            BorderThickness = new Thickness(0, 0, 1, 0),
+            Padding = new Thickness(10, 14, 10, 14)
+        };
+        var stack = new StackPanel();
+
+        stack.Children.Add(MakeSectionHeader("传输中心"));
+        stack.Children.Add(MakeNavButton("queue", "⬇  正在下载", _navQueueCount));
+        stack.Children.Add(MakeNavButton("completed", "✓  已完成", _navDoneCount));
+
+        stack.Children.Add(MakeSectionHeader("Telegram 资源"));
+        stack.Children.Add(MakeNavButton("chats", "💬  对话浏览"));
+        stack.Children.Add(MakeNavButton("media", "🖼  媒体检索"));
+
+        stack.Children.Add(MakeSectionHeader("多端互联与系统"));
+        stack.Children.Add(MakeNavButton("remote", "🔗  远程互联"));
+        stack.Children.Add(MakeNavButton("settings", "⚙  系统设置"));
+
+        border.Child = stack;
+        return border;
+    }
+
+    private static TextBlock MakeSectionHeader(string title) => new()
+    {
+        Text = title,
+        Foreground = Theme.TextMuted,
+        FontSize = 11.5,
+        FontWeight = FontWeights.SemiBold,
+        Margin = new Thickness(10, 12, 0, 6)
+    };
+
+    private Button MakeNavButton(string tabKey, string label, TextBlock? rightCounter = null)
+    {
+        var dock = new DockPanel { Width = 166 };
+        if (rightCounter != null)
+        {
+            DockPanel.SetDock(rightCounter, Dock.Right);
+            dock.Children.Add(rightCounter);
+        }
+        dock.Children.Add(new TextBlock { Text = label, FontSize = 13.5, VerticalAlignment = VerticalAlignment.Center });
+
+        var btn = Theme.MakeButton("", tabKey == _activeTab ? "active-pill" : "ghost", new Thickness(11, 8, 11, 8));
+        btn.Content = dock;
+        btn.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        btn.Margin = new Thickness(0, 0, 0, 4);
+        btn.Click += (_, _) => SwitchTab(tabKey);
+        _navButtons[tabKey] = btn;
+        return btn;
+    }
+
+    private void RenderNodeSwitcher()
+    {
+        _nodeSwitcherPanel.Children.Clear();
+        var allNodes = new List<NodeProfile> { _localProfile };
+        allNodes.AddRange(_settings.RemoteNodes);
+
+        foreach (var node in allNodes)
+        {
+            bool active = node.Id == _client.Profile.Id;
+            var btn = Theme.MakeButton(
+                node.IsLocal ? "💻 本机" : $"🖥️ {node.Name}",
+                active ? "active-pill" : "secondary",
+                new Thickness(11, 5, 11, 5));
+            btn.Margin = new Thickness(0, 0, 6, 0);
+            btn.ToolTip = node.IsLocal ? $"操作本机 Windows 下载引擎 ({node.BaseUrl})" : $"直接远程操作 {node.Name} ({node.BaseUrl})";
+            var captured = node;
+            btn.Click += async (_, _) => await SwitchActiveNodeAsync(captured);
+            _nodeSwitcherPanel.Children.Add(btn);
+        }
+
+        if (_client.Profile.IsLocal)
+        {
+            _modeBanner.Background = Theme.BrushOf("#102338");
+            _modeBannerText.Foreground = Theme.AccentHover;
+            _modeBannerText.Text = $"💻 当前正在操作：Windows 本机模式  —  支持自由选择任意盘符与文件夹（C:\\ / D:\\ / E:\\ 等），本地下载引擎独立运行中。";
+        }
+        else
+        {
+            _modeBanner.Background = Theme.SuccessSoft;
+            _modeBannerText.Foreground = Theme.Success;
+            _modeBannerText.Text = $"🌐 当前正在远程操作：[{_client.Profile.Name}] ({_client.Profile.BaseUrl})  —  您的浏览、新建下载与暂停/删除均直接作用于该远程主机；随时可点击上方「💻 本机」切回本地。";
+        }
+    }
+
+    private async Task SwitchActiveNodeAsync(NodeProfile target)
+    {
+        if (target.Id == _client.Profile.Id) return;
+        _settings.ActiveNodeId = target.Id;
+        _settings.Save();
+
+        _client.Dispose();
+        _localProfile.BaseUrl = _localEngine.BaseUrl;
+        _client = new TeldeckApiClient(target.IsLocal ? _localProfile : target);
+
+        _selectedTaskIds.Clear();
+        _checkedMediaIds.Clear();
+        _chats.Clear();
+        _selectedChat = null;
+        _mediaItems.Clear();
+
+        RenderNodeSwitcher();
+        await BootstrapCurrentNodeAsync();
+    }
+
+    private async Task BootstrapCurrentNodeAsync()
+    {
+        try
+        {
+            if (_client.Profile.IsLocal)
+            {
+                var accounts = await _client.GetLocalAccountsAsync();
+                if (accounts.Count > 0 && (string.IsNullOrEmpty(_localAccountId) || !accounts.Any(a => a.Id == _localAccountId)))
+                {
+                    _localAccountId = accounts[0].Id;
+                }
+            }
+            await RefreshSnapshotAndDownloadsAsync();
+            if (_chats.Count == 0)
+            {
+                try { _chats = await _client.GetChatsAsync(_localAccountId); } catch { }
+            }
+        }
+        catch (Exception ex)
+        {
+            _topAccountBadge.Text = $"连接异常：{ex.Message}";
+        }
+        RebuildActiveView();
+    }
+
+    private async Task PollTickAsync()
+    {
+        if (_pollBusy || !IsVisible) return;
+        _pollBusy = true;
+        try
+        {
+            await RefreshSnapshotAndDownloadsAsync();
+            if (_activeTab == "queue" || _activeTab == "completed")
+            {
+                RenderTaskRows();
+            }
+        }
+        catch { }
+        finally
+        {
+            _pollBusy = false;
+        }
+    }
+
+    private async Task RefreshSnapshotAndDownloadsAsync()
+    {
+        var snap = await _client.GetWorkspaceSnapshotAsync(_localAccountId);
+        _allTasks = await _client.GetDownloadsAsync();
+
+        int activeCount = _allTasks.Count(t => t.Status != "completed");
+        int doneCount = _allTasks.Count(t => t.Status == "completed");
+        _navQueueCount.Text = activeCount.ToString();
+        _navDoneCount.Text = doneCount.ToString();
+
+        if (_client.Profile.IsLocal)
+        {
+            if (!string.IsNullOrWhiteSpace(snap.SelectedDirectory))
+                _currentLocalSaveDir = snap.SelectedDirectory;
+            _sbNodeText.Text = "💻 本机";
+            _sbNodeText.Foreground = Theme.AccentHover;
+            _sbDirText.Text = _currentLocalSaveDir;
+        }
+        else
+        {
+            _currentRemoteSubDir = snap.SelectedDirectory ?? "";
+            _sbNodeText.Text = $"🌐 {snap.NodeName}";
+            _sbNodeText.Foreground = Theme.Success;
+            _sbDirText.Text = string.IsNullOrEmpty(_currentRemoteSubDir) ? $"[{snap.NodeName}] 默认下载根" : $"[{snap.NodeName}] / {_currentRemoteSubDir}";
+        }
+        if (_dirPillLabel != null) _dirPillLabel.Text = $"📁 当前默认保存位置：{_sbDirText.Text}";
+
+        var acc = snap.Account;
+        if (acc != null && acc.Status == "authorized")
+        {
+            var who = !string.IsNullOrEmpty(acc.DisplayName) ? acc.DisplayName : acc.AccountId;
+            _topAccountBadge.Text = $"● 已连接 · {who} (v{snap.Version})";
+            _topAccountBadge.Foreground = Theme.Success;
+        }
+        else
+        {
+            _topAccountBadge.Text = _client.Profile.IsLocal ? "○ 本机未登录 Telegram（可在系统设置扫码）" : $"● 已连接远程 {snap.NodeName}";
+            _topAccountBadge.Foreground = Theme.TextSecondary;
+        }
+
+        double speed = snap.Overview?.TotalSpeedBps ?? _allTasks.Sum(t => t.SpeedBps);
+        int running = _allTasks.Count(t => t.Status == "running");
+        int queued = _allTasks.Count(t => t.Status == "queued" || t.Status == "retry_wait");
+        _sbSpeedText.Text = Formatters.Speed(speed);
+        _sbQueueText.Text = $"{running} 下载中 · {queued} 排队";
+        if (snap.DownloadSettings != null)
+        {
+            var lim = snap.DownloadSettings.GlobalSpeedLimit > 0 ? $" · 限速 {Formatters.Speed(snap.DownloadSettings.GlobalSpeedLimit)}" : " · 全速";
+            _sbTuningText.Text = $"{snap.DownloadSettings.MaxConcurrent}×{snap.DownloadSettings.Parallel}{lim}";
+        }
+        if (snap.Overview is { DiskFreeBytes: > 0 })
+        {
+            _sbDiskText.Text = $"|  磁盘剩余 {Formatters.Bytes(snap.Overview.DiskFreeBytes)}";
+        }
+        else
+        {
+            _sbDiskText.Text = "";
+        }
+    }
+
+    private void SwitchTab(string tabKey)
+    {
+        _activeTab = tabKey;
+        foreach (var kv in _navButtons)
+        {
+            bool active = kv.Key == tabKey;
+            kv.Value.Background = active ? Theme.AccentSoft : Brushes.Transparent;
+            kv.Value.Foreground = active ? Theme.AccentHover : Theme.TextPrimary;
+            kv.Value.BorderBrush = active ? Theme.Accent : Brushes.Transparent;
+        }
+        RebuildActiveView();
+    }
+
+    private void RebuildActiveView()
+    {
+        _workspaceHost.Content = _activeTab switch
+        {
+            "queue" => BuildDownloadsView(completedMode: false),
+            "completed" => BuildDownloadsView(completedMode: true),
+            "chats" => BuildChatsView(),
+            "media" => BuildMediaSearchView(),
+            "remote" => BuildRemoteInterconnectView(),
+            "settings" => BuildSettingsView(),
+            _ => BuildDownloadsView(false)
+        };
+    }
+
+    // ═══════════════════ VIEW 1 & 2: TRANSMISSION CENTER ═══════════════════
+    private UIElement BuildDownloadsView(bool completedMode)
+    {
+        var grid = new Grid { Margin = new Thickness(18) };
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        // Directory bar
+        var dirBar = Theme.MakeCard(new DockPanel(), new Thickness(12, 9, 12, 9), new Thickness(0, 0, 0, 10));
+        var dirDock = (DockPanel)dirBar.Child;
+        var changeDirBtn = Theme.MakeButton(_client.Profile.IsLocal ? "📁 自由选择任意文件夹…" : "📁 切换/新建远程子目录…", "primary", new Thickness(11, 5, 11, 5));
+        changeDirBtn.Click += async (_, _) => await ChooseDefaultDirectoryAsync();
+        DockPanel.SetDock(changeDirBtn, Dock.Right);
+        dirDock.Children.Add(changeDirBtn);
+
+        if (_client.Profile.IsLocal)
+        {
+            var openDirBtn = Theme.MakeButton("📂 打开保存目录", padding: new Thickness(10, 5, 10, 5));
+            openDirBtn.Margin = new Thickness(8, 0, 8, 0);
+            openDirBtn.Click += (_, _) => OpenFolderInExplorer(_currentLocalSaveDir);
+            DockPanel.SetDock(openDirBtn, Dock.Right);
+            dirDock.Children.Add(openDirBtn);
+        }
+
+        _dirPillLabel = Theme.MakeLabel($"📁 当前默认保存位置：{_sbDirText.Text}", 13, Theme.TextPrimary, bold: true);
+        dirDock.Children.Add(_dirPillLabel);
+        Grid.SetRow(dirBar, 0);
+        grid.Children.Add(dirBar);
+
+        // Action toolbar
+        var opsDock = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
+        var leftOps = new StackPanel { Orientation = Orientation.Horizontal };
+
+        if (!completedMode)
+        {
+            var startAllBtn = Theme.MakeButton("▶ 全部开始", "primary");
+            startAllBtn.Margin = new Thickness(0, 0, 8, 0);
+            startAllBtn.Click += async (_, _) =>
+            {
+                var ids = VisibleTasks(false).Where(t => t.Status != "running").Select(t => t.Id).ToList();
+                await ExecuteBatchTaskActionAsync(ids, "start");
+            };
+            var pauseAllBtn = Theme.MakeButton("⏸ 全部暂停");
+            pauseAllBtn.Margin = new Thickness(0, 0, 8, 0);
+            pauseAllBtn.Click += async (_, _) =>
+            {
+                var ids = VisibleTasks(false).Where(t => t.Status == "running" || t.Status == "queued" || t.Status == "retry_wait" || t.Status == "network_wait").Select(t => t.Id).ToList();
+                await ExecuteBatchTaskActionAsync(ids, "pause");
+            };
+            var prioBtn = Theme.MakeButton("⬆ 优先所选");
+            prioBtn.Margin = new Thickness(0, 0, 8, 0);
+            prioBtn.Click += async (_, _) => await ExecuteBatchTaskActionAsync(_selectedTaskIds, "prioritize");
+
+            leftOps.Children.Add(startAllBtn);
+            leftOps.Children.Add(pauseAllBtn);
+            leftOps.Children.Add(prioBtn);
+        }
+
+        var selAllBtn = Theme.MakeButton("全选");
+        selAllBtn.Margin = new Thickness(0, 0, 8, 0);
+        selAllBtn.Click += (_, _) =>
+        {
+            foreach (var t in VisibleTasks(completedMode)) _selectedTaskIds.Add(t.Id);
+            RenderTaskRows();
+        };
+        var clearSelBtn = Theme.MakeButton("取消选择");
+        clearSelBtn.Margin = new Thickness(0, 0, 8, 0);
+        clearSelBtn.Click += (_, _) => { _selectedTaskIds.Clear(); RenderTaskRows(); };
+
+        var delSelBtn = Theme.MakeButton("🗑 删除所选", "danger");
+        delSelBtn.Click += async (_, _) => await PromptAndDeleteTasksAsync(_selectedTaskIds.ToList());
+
+        leftOps.Children.Add(selAllBtn);
+        leftOps.Children.Add(clearSelBtn);
+        leftOps.Children.Add(delSelBtn);
+        DockPanel.SetDock(leftOps, Dock.Left);
+        opsDock.Children.Add(leftOps);
+
+        var searchBox = Theme.MakeTextBox("筛选任务文件名…", 220);
+        searchBox.Text = _taskSearchQuery;
+        searchBox.HorizontalAlignment = HorizontalAlignment.Right;
+        searchBox.TextChanged += (_, _) =>
+        {
+            _taskSearchQuery = searchBox.Text.Trim();
+            RenderTaskRows();
+        };
+        DockPanel.SetDock(searchBox, Dock.Right);
+        opsDock.Children.Add(searchBox);
+
+        Grid.SetRow(opsDock, 1);
+        grid.Children.Add(opsDock);
+
+        // Task list scroll
+        _taskRowsPanel = new StackPanel();
+        var scroll = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = _taskRowsPanel
+        };
+        Grid.SetRow(scroll, 2);
+        grid.Children.Add(scroll);
+
+        RenderTaskRows();
+        return grid;
+    }
+
+    private List<DownloadTaskItem> VisibleTasks(bool completedMode)
+    {
+        var q = _taskSearchQuery.ToLowerInvariant();
+        return _allTasks
+            .Where(t => completedMode ? t.Status == "completed" : t.Status != "completed")
+            .Where(t => string.IsNullOrEmpty(q) || t.FileName.ToLowerInvariant().Contains(q) || t.TargetPath.ToLowerInvariant().Contains(q))
+            .ToList();
+    }
+
+    private void RenderTaskRows()
+    {
+        if (_taskRowsPanel == null) return;
+        bool completedMode = _activeTab == "completed";
+        var tasks = VisibleTasks(completedMode);
+        _taskRowsPanel.Children.Clear();
+
+        if (tasks.Count == 0)
+        {
+            _taskRowsPanel.Children.Add(Theme.MakeCard(
+                Theme.MakeLabel(completedMode ? "暂无已完成下载任务。" : "当前队列为空。前往「对话浏览」或「媒体检索」选择文件新建高速下载。", 13.5, Theme.TextSecondary),
+                new Thickness(24)));
+            return;
+        }
+
+        foreach (var task in tasks)
+        {
+            var rowGrid = new Grid();
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var cb = new CheckBox
+            {
+                IsChecked = _selectedTaskIds.Contains(task.Id),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var captured = task;
+            cb.Click += (_, _) =>
+            {
+                if (cb.IsChecked == true) _selectedTaskIds.Add(captured.Id);
+                else _selectedTaskIds.Remove(captured.Id);
+            };
+            Grid.SetColumn(cb, 0);
+            rowGrid.Children.Add(cb);
+
+            // Middle details + progress bar
+            var mid = new StackPanel { Margin = new Thickness(4, 0, 14, 0) };
+            var titleRow = new DockPanel();
+            var statusBrush = captured.Status switch
+            {
+                "running" => Theme.Accent,
+                "completed" => Theme.Success,
+                "failed" or "blocked_source_changed" => Theme.Danger,
+                "paused" => Theme.Warning,
+                _ => Theme.TextSecondary
+            };
+            var statusBadge = Theme.MakePill(Formatters.StatusText(captured.Status), Theme.BgElevated, statusBrush);
+            statusBadge.Margin = new Thickness(0, 0, 8, 0);
+            DockPanel.SetDock(statusBadge, Dock.Left);
+            titleRow.Children.Add(statusBadge);
+            titleRow.Children.Add(new TextBlock
+            {
+                Text = captured.FileName,
+                Foreground = Theme.TextPrimary,
+                FontSize = 13.5,
+                FontWeight = FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            mid.Children.Add(titleRow);
+
+            var progBar = new ProgressBar
+            {
+                Minimum = 0,
+                Maximum = 1,
+                Value = captured.ProgressRatio,
+                Height = 6,
+                Background = Theme.BgInput,
+                Foreground = captured.Status == "completed" ? Theme.Success : Theme.Accent,
+                BorderThickness = new Thickness(0),
+                Margin = new Thickness(0, 7, 0, 5)
+            };
+            mid.Children.Add(progBar);
+
+            var metaParts = new List<string>
+            {
+                $"{Formatters.Bytes(captured.DownloadedBytes)} / {Formatters.Bytes(captured.ExpectedSize)} ({captured.ProgressRatio * 100:0.0}%)"
+            };
+            if (captured.Status == "running" && captured.SpeedBps > 0)
+            {
+                metaParts.Add($"⚡ {Formatters.Speed(captured.SpeedBps)}");
+                var eta = Formatters.Eta(captured.EtaSeconds);
+                if (!string.IsNullOrEmpty(eta)) metaParts.Add(eta);
+            }
+            if (!string.IsNullOrEmpty(captured.TargetPath))
+                metaParts.Add($"📁 {Path.GetDirectoryName(captured.TargetPath)}");
+            if (!string.IsNullOrEmpty(captured.LastError))
+                metaParts.Add($"⚠ {captured.LastError}");
+
+            mid.Children.Add(new TextBlock
+            {
+                Text = string.Join("   ·   ", metaParts),
+                Foreground = !string.IsNullOrEmpty(captured.LastError) ? Theme.Warning : Theme.TextSecondary,
+                FontSize = 12,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            Grid.SetColumn(mid, 1);
+            rowGrid.Children.Add(mid);
+
+            // Right quick action buttons
+            var acts = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            if (captured.Status == "completed")
+            {
+                if (_client.Profile.IsLocal && !string.IsNullOrEmpty(captured.TargetPath))
+                {
+                    var openBtn = Theme.MakeButton("打开", padding: new Thickness(9, 4, 9, 4));
+                    openBtn.Margin = new Thickness(0, 0, 6, 0);
+                    openBtn.Click += (_, _) => OpenFileWithShell(captured.TargetPath);
+
+                    var revealBtn = Theme.MakeButton("📂 定位文件", padding: new Thickness(9, 4, 9, 4));
+                    revealBtn.Margin = new Thickness(0, 0, 6, 0);
+                    revealBtn.Click += (_, _) => RevealFileInExplorer(captured.TargetPath);
+
+                    acts.Children.Add(openBtn);
+                    acts.Children.Add(revealBtn);
+                }
+            }
+            else if (captured.Status == "running" || captured.Status == "queued" || captured.Status == "retry_wait" || captured.Status == "network_wait")
+            {
+                var pauseBtn = Theme.MakeButton("⏸ 暂停", padding: new Thickness(9, 4, 9, 4));
+                pauseBtn.Margin = new Thickness(0, 0, 6, 0);
+                pauseBtn.Click += async (_, _) => await ExecuteSingleTaskActionAsync(captured.Id, "pause");
+                acts.Children.Add(pauseBtn);
+            }
+            else
+            {
+                var resumeBtn = Theme.MakeButton("▶ 继续", "primary", new Thickness(9, 4, 9, 4));
+                resumeBtn.Margin = new Thickness(0, 0, 6, 0);
+                resumeBtn.Click += async (_, _) => await ExecuteSingleTaskActionAsync(captured.Id, captured.Status == "failed" ? "retry" : "resume");
+                acts.Children.Add(resumeBtn);
+            }
+
+            var delBtn = Theme.MakeButton("删除", "danger", new Thickness(9, 4, 9, 4));
+            delBtn.Click += async (_, _) => await PromptAndDeleteTasksAsync(new List<string> { captured.Id });
+            acts.Children.Add(delBtn);
+
+            Grid.SetColumn(acts, 2);
+            rowGrid.Children.Add(acts);
+
+            var card = Theme.MakeCard(rowGrid, new Thickness(12, 10, 12, 10), new Thickness(0, 0, 0, 8));
+            card.ContextMenu = BuildTaskContextMenu(captured);
+            _taskRowsPanel.Children.Add(card);
+        }
+    }
+
+    private ContextMenu BuildTaskContextMenu(DownloadTaskItem task)
+    {
+        var menu = new ContextMenu();
+        if (task.Status != "completed")
+        {
+            var startItem = new MenuItem { Header = "▶ 开始 / 继续下载" };
+            startItem.Click += async (_, _) => await ExecuteSingleTaskActionAsync(task.Id, task.Status == "failed" ? "retry" : "resume");
+            var pauseItem = new MenuItem { Header = "⏸ 暂停下载" };
+            pauseItem.Click += async (_, _) => await ExecuteSingleTaskActionAsync(task.Id, "pause");
+            var prioItem = new MenuItem { Header = "⬆ 优先插队置顶" };
+            prioItem.Click += async (_, _) => await ExecuteBatchTaskActionAsync(new[] { task.Id }, "prioritize");
+            menu.Items.Add(startItem);
+            menu.Items.Add(pauseItem);
+            menu.Items.Add(prioItem);
+            menu.Items.Add(new Separator());
+        }
+        else if (_client.Profile.IsLocal && !string.IsNullOrEmpty(task.TargetPath))
+        {
+            var openItem = new MenuItem { Header = "▶ 使用系统默认程序打开文件" };
+            openItem.Click += (_, _) => OpenFileWithShell(task.TargetPath);
+            var revealItem = new MenuItem { Header = "📂 在 Windows 资源管理器中定位文件" };
+            revealItem.Click += (_, _) => RevealFileInExplorer(task.TargetPath);
+            menu.Items.Add(openItem);
+            menu.Items.Add(revealItem);
+            menu.Items.Add(new Separator());
+        }
+
+        var removeRecord = new MenuItem { Header = "🗑 仅移除任务记录（保留磁盘文件）" };
+        removeRecord.Click += async (_, _) => await DeleteTasksDirectAsync(new List<string> { task.Id }, deleteFiles: false);
+        var removeBoth = new MenuItem { Header = "🗑 彻底删除任务并删除磁盘文件…" };
+        removeBoth.Click += async (_, _) => await PromptAndDeleteTasksAsync(new List<string> { task.Id });
+        menu.Items.Add(removeRecord);
+        menu.Items.Add(removeBoth);
+        return menu;
+    }
+
+    // ═══════════════════ VIEW 3: CONVERSATIONS ═══════════════════
+    private UIElement BuildChatsView()
+    {
+        var grid = new Grid { Margin = new Thickness(16) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(300) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        // Left Chat List
+        var leftGrid = new Grid();
+        leftGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        leftGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        var searchDock = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+        var syncBtn = Theme.MakeButton("🔄 同步", padding: new Thickness(10, 6, 10, 6));
+        syncBtn.Margin = new Thickness(8, 0, 0, 0);
+        DockPanel.SetDock(syncBtn, Dock.Right);
+        var chatFilterBox = Theme.MakeTextBox("搜索频道、群组、私聊…");
+        syncBtn.Click += async (_, _) =>
+        {
+            syncBtn.IsEnabled = false;
+            try
+            {
+                await _client.SyncChatsAsync(_localAccountId);
+                _chats = await _client.GetChatsAsync(_localAccountId, chatFilterBox.Text.Trim());
+                RenderChatList();
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "同步会话失败", MessageBoxButton.OK, MessageBoxImage.Warning); }
+            finally { syncBtn.IsEnabled = true; }
+        };
+        chatFilterBox.TextChanged += async (_, _) =>
+        {
+            try
+            {
+                _chats = await _client.GetChatsAsync(_localAccountId, chatFilterBox.Text.Trim());
+                RenderChatList();
+            }
+            catch { }
+        };
+        searchDock.Children.Add(syncBtn);
+        searchDock.Children.Add(chatFilterBox);
+        Grid.SetRow(searchDock, 0);
+        leftGrid.Children.Add(searchDock);
+
+        _chatListPanel = new StackPanel();
+        var leftScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = _chatListPanel };
+        Grid.SetRow(leftScroll, 1);
+        leftGrid.Children.Add(leftScroll);
+        Grid.SetColumn(Theme.MakeCard(leftGrid, new Thickness(12), new Thickness(0)), 0);
+        grid.Children.Add(leftGrid.Parent as UIElement ?? leftGrid);
+
+        // Right Messages Timeline
+        var rightGrid = new Grid();
+        rightGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        rightGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        var headDock = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+        var jumpMediaBtn = Theme.MakeButton("🖼 在媒体检索中筛选并批量下载 →", "primary");
+        jumpMediaBtn.Click += (_, _) => SwitchTab("media");
+        DockPanel.SetDock(jumpMediaBtn, Dock.Right);
+        _chatHeaderTitle = Theme.MakeLabel(_selectedChat != null ? $"{_selectedChat.DisplayTitle}" : "请从左侧选择一个会话", 15, Theme.TextPrimary, bold: true);
+        headDock.Children.Add(jumpMediaBtn);
+        headDock.Children.Add(_chatHeaderTitle);
+        Grid.SetRow(headDock, 0);
+        rightGrid.Children.Add(headDock);
+
+        _messageListPanel = new StackPanel();
+        var msgScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = _messageListPanel };
+        Grid.SetRow(msgScroll, 1);
+        rightGrid.Children.Add(msgScroll);
+
+        var rightCard = Theme.MakeCard(rightGrid, new Thickness(14), new Thickness(0));
+        Grid.SetColumn(rightCard, 2);
+        grid.Children.Add(rightCard);
+
+        RenderChatList();
+        if (_selectedChat != null) _ = LoadSelectedChatMessagesAsync(_selectedChat);
+        return grid;
+    }
+
+    private void RenderChatList()
+    {
+        if (_chatListPanel == null) return;
+        _chatListPanel.Children.Clear();
+        if (_chats.Count == 0)
+        {
+            _chatListPanel.Children.Add(Theme.MakeLabel("暂无已缓存会话，点击右上「同步」拉取列表。", 12.5, Theme.TextSecondary));
+            return;
+        }
+        foreach (var chat in _chats)
+        {
+            bool active = _selectedChat?.Id == chat.Id;
+            var btn = Theme.MakeButton($"[{chat.KindLabel}] {chat.DisplayTitle}", active ? "active-pill" : "ghost", new Thickness(10, 8, 10, 8));
+            btn.HorizontalContentAlignment = HorizontalAlignment.Left;
+            btn.Margin = new Thickness(0, 0, 0, 4);
+            var captured = chat;
+            btn.Click += async (_, _) =>
+            {
+                _selectedChat = captured;
+                RenderChatList();
+                await LoadSelectedChatMessagesAsync(captured);
+            };
+            _chatListPanel.Children.Add(btn);
+        }
+    }
+
+    private async Task LoadSelectedChatMessagesAsync(ChatItem chat)
+    {
+        if (_messageListPanel == null) return;
+        if (_chatHeaderTitle != null) _chatHeaderTitle.Text = $"{chat.DisplayTitle}（正在后台增量同步消息与媒体…）";
+        _ = _client.TriggerChatMediaSyncAsync(_localAccountId, chat.Id);
+        try
+        {
+            var page = await _client.GetMessagesAsync(_localAccountId, chat.Id, 80);
+            if (_chatHeaderTitle != null) _chatHeaderTitle.Text = $"{chat.DisplayTitle}  ·  已索引 {page.Total} 条消息";
+            _messageListPanel.Children.Clear();
+            foreach (var msg in page.Items)
+            {
+                var stack = new StackPanel();
+                stack.Children.Add(Theme.MakeLabel($"#{msg.Id}  {msg.Sender}  ·  {msg.Date.ToLocalTime():yyyy-MM-dd HH:mm}", 11.5, Theme.TextMuted));
+                if (!string.IsNullOrWhiteSpace(msg.Text))
+                {
+                    stack.Children.Add(new TextBlock
+                    {
+                        Text = msg.Text,
+                        Foreground = Theme.TextPrimary,
+                        TextWrapping = TextWrapping.Wrap,
+                        FontSize = 13,
+                        Margin = new Thickness(0, 4, 0, 4)
+                    });
+                }
+                if (msg.HasMedia || !string.IsNullOrEmpty(msg.MediaName))
+                {
+                    var mediaBar = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
+                    var dlBtn = Theme.MakeButton("⬇ 新建下载…", "primary", new Thickness(10, 4, 10, 4));
+                    var capturedMsg = msg;
+                    dlBtn.Click += async (_, _) =>
+                    {
+                        var item = new MediaItem
+                        {
+                            ChatId = chat.Id,
+                            MessageId = capturedMsg.Id,
+                            FileName = string.IsNullOrEmpty(capturedMsg.MediaName) ? $"message-{capturedMsg.Id}.bin" : capturedMsg.MediaName,
+                            MediaType = capturedMsg.MediaType,
+                            Size = capturedMsg.MediaSize
+                        };
+                        await OpenNewDownloadModalAsync(chat.Id, new List<MediaItem> { item });
+                    };
+                    DockPanel.SetDock(dlBtn, Dock.Right);
+                    mediaBar.Children.Add(dlBtn);
+                    mediaBar.Children.Add(Theme.MakeLabel($"📎 {msg.MediaName}  ({Formatters.Bytes(msg.MediaSize)})", 12.5, Theme.AccentHover, bold: true));
+                    stack.Children.Add(mediaBar);
+                }
+                _messageListPanel.Children.Add(Theme.MakeCard(stack, new Thickness(12, 9, 12, 9), new Thickness(0, 0, 0, 8)));
+            }
+        }
+        catch (Exception ex)
+        {
+            _messageListPanel.Children.Clear();
+            _messageListPanel.Children.Add(Theme.MakeLabel($"读取消息失败：{ex.Message}", 13, Theme.Danger));
+        }
+    }
+
+    // ═══════════════════ VIEW 4: MEDIA SEARCH & BATCH DOWNLOAD ═══════════════════
+    private UIElement BuildMediaSearchView()
+    {
+        var grid = new Grid { Margin = new Thickness(18) };
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        // Filter row
+        var filterWrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
+        _mediaChatCombo = new ComboBox { Width = 230, Margin = new Thickness(0, 0, 8, 6), Padding = new Thickness(8, 5, 8, 5) };
+        foreach (var c in _chats) _mediaChatCombo.Items.Add(c);
+        _mediaChatCombo.DisplayMemberPath = "DisplayTitle";
+        if (_selectedChat != null)
+            _mediaChatCombo.SelectedItem = _chats.FirstOrDefault(x => x.Id == _selectedChat.Id);
+        else if (_chats.Count > 0)
+            _mediaChatCombo.SelectedIndex = 0;
+
+        _mediaSearchBox = Theme.MakeTextBox("按文件名或消息关键词筛选…", 220);
+        _mediaSearchBox.Margin = new Thickness(0, 0, 8, 6);
+
+        _mediaTypeCombo = new ComboBox { Width = 110, Margin = new Thickness(0, 0, 8, 6), Padding = new Thickness(8, 5, 8, 5) };
+        _mediaTypeCombo.Items.Add(new ComboBoxItem { Content = "全部类型", Tag = "all", IsSelected = true });
+        _mediaTypeCombo.Items.Add(new ComboBoxItem { Content = "视频", Tag = "video" });
+        _mediaTypeCombo.Items.Add(new ComboBoxItem { Content = "图片", Tag = "photo" });
+        _mediaTypeCombo.Items.Add(new ComboBoxItem { Content = "音频", Tag = "audio" });
+        _mediaTypeCombo.Items.Add(new ComboBoxItem { Content = "文档", Tag = "document" });
+
+        _mediaStatusCombo = new ComboBox { Width = 115, Margin = new Thickness(0, 0, 8, 6), Padding = new Thickness(8, 5, 8, 5) };
+        _mediaStatusCombo.Items.Add(new ComboBoxItem { Content = "全部状态", Tag = "", IsSelected = true });
+        _mediaStatusCombo.Items.Add(new ComboBoxItem { Content = "仅未下载", Tag = "false" });
+        _mediaStatusCombo.Items.Add(new ComboBoxItem { Content = "已下载", Tag = "true" });
+
+        var searchBtn = Theme.MakeButton("🔍 搜索媒体", "primary");
+        searchBtn.Margin = new Thickness(0, 0, 8, 6);
+        searchBtn.Click += async (_, _) => await LoadMediaPageAsync(reset: true);
+
+        filterWrap.Children.Add(_mediaChatCombo);
+        filterWrap.Children.Add(_mediaSearchBox);
+        filterWrap.Children.Add(_mediaTypeCombo);
+        filterWrap.Children.Add(_mediaStatusCombo);
+        filterWrap.Children.Add(searchBtn);
+        Grid.SetRow(filterWrap, 0);
+        grid.Children.Add(filterWrap);
+
+        // Batch bar
+        var batchDock = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+        var batchBtns = new StackPanel { Orientation = Orientation.Horizontal };
+        var checkAllBtn = Theme.MakeButton("全选当前列表");
+        checkAllBtn.Margin = new Thickness(0, 0, 8, 0);
+        checkAllBtn.Click += (_, _) =>
+        {
+            foreach (var m in _mediaItems) _checkedMediaIds.Add(m.MessageId);
+            RenderMediaRows();
+        };
+        var uncheckBtn = Theme.MakeButton("清空勾选");
+        uncheckBtn.Margin = new Thickness(0, 0, 8, 0);
+        uncheckBtn.Click += (_, _) => { _checkedMediaIds.Clear(); RenderMediaRows(); };
+
+        var batchDlBtn = Theme.MakeButton("⬇ 批量新建下载…", "primary");
+        batchDlBtn.Click += async (_, _) =>
+        {
+            if (_mediaChatCombo?.SelectedItem is not ChatItem chat) return;
+            var chosen = _mediaItems.Where(m => _checkedMediaIds.Contains(m.MessageId)).ToList();
+            if (chosen.Count == 0)
+            {
+                MessageBox.Show(this, "请先勾选至少一个媒体文件。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            await OpenNewDownloadModalAsync(chat.Id, chosen);
+        };
+        batchBtns.Children.Add(checkAllBtn);
+        batchBtns.Children.Add(uncheckBtn);
+        batchBtns.Children.Add(batchDlBtn);
+        DockPanel.SetDock(batchBtns, Dock.Right);
+
+        _mediaSummaryText = Theme.MakeLabel("请选择会话并检索媒体", 13, Theme.TextSecondary);
+        batchDock.Children.Add(_mediaSummaryText);
+        Grid.SetRow(batchDock, 1);
+        grid.Children.Add(batchDock);
+
+        _mediaRowsPanel = new StackPanel();
+        var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = _mediaRowsPanel };
+        Grid.SetRow(scroll, 2);
+        grid.Children.Add(scroll);
+
+        _mediaChatCombo.SelectionChanged += async (_, _) =>
+        {
+            if (_mediaChatCombo.SelectedItem is ChatItem c)
+            {
+                _selectedChat = c;
+                _ = _client.TriggerChatMediaSyncAsync(_localAccountId, c.Id);
+                await LoadMediaPageAsync(reset: true);
+            }
+        };
+
+        _ = LoadMediaPageAsync(reset: true);
+        return grid;
+    }
+
+    private async Task LoadMediaPageAsync(bool reset)
+    {
+        if (_mediaChatCombo?.SelectedItem is not ChatItem chat) return;
+        if (reset)
+        {
+            _mediaOffset = 0;
+            _mediaItems.Clear();
+            _checkedMediaIds.Clear();
+        }
+        var q = _mediaSearchBox?.Text.Trim() ?? "";
+        var typeTag = (_mediaTypeCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "all";
+        var dlTag = (_mediaStatusCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "";
+
+        try
+        {
+            var page = await _client.GetMediaAsync(_localAccountId, chat.Id, q, typeTag, dlTag, _mediaOffset, 60);
+            _mediaTotal = page.Total;
+            _mediaItems.AddRange(page.Items);
+            _mediaOffset = _mediaItems.Count;
+            RenderMediaRows();
+        }
+        catch (Exception ex)
+        {
+            if (_mediaSummaryText != null) _mediaSummaryText.Text = $"加载媒体失败：{ex.Message}";
+        }
+    }
+
+    private void RenderMediaRows()
+    {
+        if (_mediaRowsPanel == null) return;
+        _mediaRowsPanel.Children.Clear();
+        if (_mediaSummaryText != null)
+            _mediaSummaryText.Text = $"已加载 {_mediaItems.Count} / 共 {_mediaTotal} 个媒体  ·  已勾选 {_checkedMediaIds.Count} 个";
+
+        foreach (var item in _mediaItems)
+        {
+            var row = new DockPanel();
+            var cb = new CheckBox
+            {
+                IsChecked = _checkedMediaIds.Contains(item.MessageId),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 10, 0)
+            };
+            var captured = item;
+            cb.Click += (_, _) =>
+            {
+                if (cb.IsChecked == true) _checkedMediaIds.Add(captured.MessageId);
+                else _checkedMediaIds.Remove(captured.MessageId);
+                if (_mediaSummaryText != null)
+                    _mediaSummaryText.Text = $"已加载 {_mediaItems.Count} / 共 {_mediaTotal} 个媒体  ·  已勾选 {_checkedMediaIds.Count} 个";
+            };
+            DockPanel.SetDock(cb, Dock.Left);
+            row.Children.Add(cb);
+
+            var dlBtn = Theme.MakeButton("⬇ 下载", "primary", new Thickness(10, 4, 10, 4));
+            dlBtn.Click += async (_, _) => await OpenNewDownloadModalAsync(captured.ChatId, new List<MediaItem> { captured });
+            DockPanel.SetDock(dlBtn, Dock.Right);
+            row.Children.Add(dlBtn);
+
+            var infoStack = new StackPanel();
+            var line1 = new StackPanel { Orientation = Orientation.Horizontal };
+            line1.Children.Add(Theme.MakePill(string.IsNullOrEmpty(captured.MediaType) ? "FILE" : captured.MediaType.ToUpperInvariant(), Theme.BgElevated, Theme.AccentHover));
+            if (captured.Downloaded)
+            {
+                var donePill = Theme.MakePill("已下载", Theme.SuccessSoft, Theme.Success);
+                donePill.Margin = new Thickness(6, 0, 0, 0);
+                line1.Children.Add(donePill);
+            }
+            var nameBlock = Theme.MakeLabel($"  {captured.DisplayName}", 13.5, Theme.TextPrimary, bold: true);
+            line1.Children.Add(nameBlock);
+            infoStack.Children.Add(line1);
+            infoStack.Children.Add(Theme.MakeLabel(
+                $"{Formatters.Bytes(captured.Size)}   ·   {captured.Date.ToLocalTime():yyyy-MM-dd HH:mm}   ·   消息 #{captured.MessageId}",
+                12, Theme.TextSecondary));
+            row.Children.Add(infoStack);
+
+            _mediaRowsPanel.Children.Add(Theme.MakeCard(row, new Thickness(12, 8, 12, 8), new Thickness(0, 0, 0, 6)));
+        }
+
+        if (_mediaItems.Count < _mediaTotal)
+        {
+            var moreBtn = Theme.MakeButton($"加载更多媒体（已加载 {_mediaItems.Count} / {_mediaTotal}）…");
+            moreBtn.HorizontalAlignment = HorizontalAlignment.Center;
+            moreBtn.Margin = new Thickness(0, 8, 0, 16);
+            moreBtn.Click += async (_, _) => await LoadMediaPageAsync(reset: false);
+            _mediaRowsPanel.Children.Add(moreBtn);
+        }
+    }
+
+    // ═══════════════════ VIEW 5: REMOTE INTERCONNECT (双向互联) ═══════════════════
+    private UIElement BuildRemoteInterconnectView()
+    {
+        var stack = new StackPanel { Margin = new Thickness(18) };
+
+        // Section 1: Nodes I control (Local + Paired fnOS / Windows)
+        var outStack = new StackPanel();
+        var outHead = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
+        var addNodeBtn = Theme.MakeButton("+ 关联远程飞牛 NAS / Windows 电脑", "primary");
+        addNodeBtn.Click += async (_, _) => await OpenPairRemoteDialogAsync();
+        DockPanel.SetDock(addNodeBtn, Dock.Right);
+        outHead.Children.Add(addNodeBtn);
+        outHead.Children.Add(Theme.MakeLabel("工作节点切换（本机与远程飞牛/电脑随时自由切换）", 15, Theme.TextPrimary, bold: true));
+        outStack.Children.Add(outHead);
+
+        var allNodes = new List<NodeProfile> { _localProfile };
+        allNodes.AddRange(_settings.RemoteNodes);
+        foreach (var node in allNodes)
+        {
+            bool active = node.Id == _client.Profile.Id;
+            var row = new DockPanel();
+            var rightBtns = new StackPanel { Orientation = Orientation.Horizontal };
+            var switchBtn = Theme.MakeButton(active ? "✓ 当前正在使用" : "切换至此节点", active ? "active-pill" : "primary");
+            var captured = node;
+            switchBtn.Click += async (_, _) =>
+            {
+                await SwitchActiveNodeAsync(captured);
+                RebuildActiveView();
+            };
+            rightBtns.Children.Add(switchBtn);
+
+            if (!node.IsLocal)
+            {
+                var unlinkBtn = Theme.MakeButton("解除关联", "danger");
+                unlinkBtn.Margin = new Thickness(8, 0, 0, 0);
+                unlinkBtn.Click += async (_, _) =>
+                {
+                    _settings.RemoteNodes.RemoveAll(n => n.Id == captured.Id);
+                    if (_settings.ActiveNodeId == captured.Id) _settings.ActiveNodeId = "local";
+                    _settings.Save();
+                    if (_client.Profile.Id == captured.Id)
+                        await SwitchActiveNodeAsync(_localProfile);
+                    else
+                        RenderNodeSwitcher();
+                    RebuildActiveView();
+                };
+                rightBtns.Children.Add(unlinkBtn);
+            }
+            DockPanel.SetDock(rightBtns, Dock.Right);
+            row.Children.Add(rightBtns);
+
+            var desc = new StackPanel();
+            desc.Children.Add(Theme.MakeLabel(node.DisplayLabel, 14, Theme.TextPrimary, bold: true));
+            desc.Children.Add(Theme.MakeLabel(node.IsLocal ? $"本机独立高速下载引擎 ({node.BaseUrl})" : $"远程地址：{node.BaseUrl}", 12, Theme.TextSecondary));
+            row.Children.Add(desc);
+            outStack.Children.Add(Theme.MakeCard(row, new Thickness(12, 10, 12, 10), new Thickness(0, 0, 0, 8)));
+        }
+        stack.Children.Add(Theme.MakeCard(outStack));
+
+        // Section 2: Allow Android / other PC to remotely control THIS Windows PC
+        var hostStack = new StackPanel();
+        hostStack.Children.Add(Theme.MakeLabel("允许 Android 手机或其他设备远程操作本机 Windows", 15, Theme.TextPrimary, bold: true));
+        hostStack.Children.Add(new TextBlock
+        {
+            Text = "开启后，您的 Android 客户端可以像关联飞牛一样直接关联这台 Windows 电脑，在手机上远程选片并下载到电脑硬盘。",
+            Foreground = Theme.TextSecondary,
+            FontSize = 12.5,
+            Margin = new Thickness(0, 4, 0, 12)
+        });
+
+        var toggleRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
+        var enableRemoteChk = new CheckBox
+        {
+            Content = "开启本机远程被控 API 服务",
+            Foreground = Theme.TextPrimary,
+            IsChecked = _settings.EnableRemoteHost,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 16, 0)
+        };
+        toggleRow.Children.Add(enableRemoteChk);
+        toggleRow.Children.Add(Theme.MakeLabel("监听端口：", 12.5, Theme.TextSecondary));
+        var portBox = Theme.MakeTextBox("", 90);
+        portBox.Text = _settings.RemoteHostPort.ToString();
+        portBox.Margin = new Thickness(6, 0, 12, 0);
+        toggleRow.Children.Add(portBox);
+
+        var applyHostBtn = Theme.MakeButton("应用并重启本机监听", "primary");
+        applyHostBtn.Click += async (_, _) =>
+        {
+            if (!int.TryParse(portBox.Text.Trim(), out int p) || p < 1024 || p > 65535)
+            {
+                MessageBox.Show(this, "端口号需在 1024–65535 之间。", "提示");
+                return;
+            }
+            _settings.EnableRemoteHost = enableRemoteChk.IsChecked == true;
+            _settings.RemoteHostPort = p;
+            _settings.Save();
+            await _localEngine.StartOrRestartAsync(_settings);
+            _localProfile.BaseUrl = _localEngine.BaseUrl;
+            if (_client.Profile.IsLocal)
+            {
+                _client.Dispose();
+                _client = new TeldeckApiClient(_localProfile);
+            }
+            RebuildActiveView();
+        };
+        toggleRow.Children.Add(applyHostBtn);
+        hostStack.Children.Add(toggleRow);
+
+        if (_settings.EnableRemoteHost)
+        {
+            var urls = LocalEngineHost.GetLanRemoteEndpoints(_settings.RemoteHostPort);
+            var urlText = urls.Count > 0 ? string.Join("   或   ", urls) : $"http://<本机局域网IP>:{_settings.RemoteHostPort}";
+            hostStack.Children.Add(Theme.MakeLabel($"📡 手机端填写的本机连接地址：{urlText}", 13, Theme.Success, bold: true));
+
+            var pairCodeBox = Theme.MakeTextBox("点击右侧按钮生成 5 分钟一次性配对码", 260);
+            pairCodeBox.IsReadOnly = true;
+            pairCodeBox.FontWeight = FontWeights.Bold;
+            var genCodeBtn = Theme.MakeButton("🔑 生成本机一次性配对码", "primary");
+            genCodeBtn.Margin = new Thickness(10, 0, 8, 0);
+            var copyCodeBtn = Theme.MakeButton("复制配对码");
+            genCodeBtn.Click += async (_, _) =>
+            {
+                try
+                {
+                    using var localCli = new TeldeckApiClient(_localProfile);
+                    var accounts = await localCli.GetLocalAccountsAsync();
+                    if (accounts.Count == 0)
+                    {
+                        MessageBox.Show(this, "请先在「系统设置」中登录本机 Telegram 账号后再生成配对码。", "提示");
+                        return;
+                    }
+                    var pairing = await localCli.CreateLocalPairingCodeAsync(_localAccountId ?? accounts[0].Id);
+                    pairCodeBox.Text = pairing.Code;
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, ex.Message, "生成配对码失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+            };
+            copyCodeBtn.Click += (_, _) =>
+            {
+                if (!string.IsNullOrEmpty(pairCodeBox.Text))
+                    Clipboard.SetText(pairCodeBox.Text);
+            };
+
+            var codeRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 12) };
+            codeRow.Children.Add(pairCodeBox);
+            codeRow.Children.Add(genCodeBtn);
+            codeRow.Children.Add(copyCodeBtn);
+            hostStack.Children.Add(codeRow);
+        }
+
+        // List of phones paired to THIS Windows PC
+        var pairedDevicesPanel = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
+        hostStack.Children.Add(pairedDevicesPanel);
+        _ = LoadLocalPairedDevicesIntoAsync(pairedDevicesPanel);
+
+        stack.Children.Add(Theme.MakeCard(hostStack));
+        return new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = stack };
+    }
+
+    private async Task LoadLocalPairedDevicesIntoAsync(StackPanel panel)
+    {
+        try
+        {
+            using var localCli = new TeldeckApiClient(_localProfile);
+            var devices = await localCli.GetLocalPairedDevicesAsync();
+            panel.Children.Clear();
+            panel.Children.Add(Theme.MakeLabel($"已授权连接本机的远程设备 ({devices.Count})", 13, Theme.TextSecondary, bold: true));
+            foreach (var dev in devices)
+            {
+                var row = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
+                var revokeBtn = Theme.MakeButton("吊销权限", "danger", new Thickness(9, 4, 9, 4));
+                var captured = dev;
+                revokeBtn.Click += async (_, _) =>
+                {
+                    using var cli = new TeldeckApiClient(_localProfile);
+                    await cli.RevokeLocalPairedDeviceAsync(captured.Id);
+                    await LoadLocalPairedDevicesIntoAsync(panel);
+                };
+                DockPanel.SetDock(revokeBtn, Dock.Right);
+                row.Children.Add(revokeBtn);
+                row.Children.Add(Theme.MakeLabel($"📱 {dev.Name}  ·  账号 {dev.AccountId}  ·  最近活跃 {dev.LastSeen.ToLocalTime():MM-dd HH:mm}", 12.5, Theme.TextPrimary));
+                panel.Children.Add(row);
+            }
+        }
+        catch { }
+    }
+
+    // ═══════════════════ VIEW 6: SETTINGS ═══════════════════
+    private UIElement BuildSettingsView()
+    {
+        var stack = new StackPanel { Margin = new Thickness(18) };
+
+        // 1. Default Download Directory Card
+        var dirStack = new StackPanel();
+        dirStack.Children.Add(Theme.MakeLabel(
+            _client.Profile.IsLocal ? "本机默认下载目录（自由选择任意盘符与系统文件夹）" : $"远程节点 [{_client.Profile.Name}] 默认保存子目录",
+            15, Theme.TextPrimary, bold: true));
+        var dirRow = new DockPanel { Margin = new Thickness(0, 10, 0, 6) };
+        var pickBtn = Theme.MakeButton(_client.Profile.IsLocal ? "📁 浏览选择任意文件夹…" : "📁 选择远程目录…", "primary");
+        pickBtn.Margin = new Thickness(8, 0, 0, 0);
+        DockPanel.SetDock(pickBtn, Dock.Right);
+        var dirDisplayBox = Theme.MakeTextBox();
+        dirDisplayBox.IsReadOnly = true;
+        dirDisplayBox.Text = _sbDirText.Text;
+        pickBtn.Click += async (_, _) =>
+        {
+            await ChooseDefaultDirectoryAsync();
+            dirDisplayBox.Text = _sbDirText.Text;
+        };
+        dirRow.Children.Add(pickBtn);
+        dirRow.Children.Add(dirDisplayBox);
+        dirStack.Children.Add(dirRow);
+
+        var trayChk = new CheckBox
+        {
+            Content = "点击窗口关闭按钮时最小化到系统托盘（保持后台下载不中断）",
+            Foreground = Theme.TextSecondary,
+            IsChecked = _settings.MinimizeToTray,
+            Margin = new Thickness(0, 6, 0, 0)
+        };
+        trayChk.Click += (_, _) => { _settings.MinimizeToTray = trayChk.IsChecked == true; _settings.Save(); };
+        dirStack.Children.Add(trayChk);
+        stack.Children.Add(Theme.MakeCard(dirStack));
+
+        // 2. High-Speed Download Tuning Card (Works on BOTH Local & Remote!)
+        var tuneStack = new StackPanel();
+        tuneStack.Children.Add(Theme.MakeLabel($"高速下载性能调优（当前作用于：{_client.Profile.DisplayLabel}）", 15, Theme.TextPrimary, bold: true));
+        var tuneRow = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
+        tuneRow.Children.Add(Theme.MakeLabel("同时下载文件数 (1-8)：", 12.5, Theme.TextSecondary));
+        var concBox = Theme.MakeTextBox("", 65); concBox.Text = "2"; concBox.Margin = new Thickness(4, 0, 16, 0);
+        tuneRow.Children.Add(concBox);
+
+        tuneRow.Children.Add(Theme.MakeLabel("单文件并行分片数 (1-16)：", 12.5, Theme.TextSecondary));
+        var parBox = Theme.MakeTextBox("", 65); parBox.Text = "4"; parBox.Margin = new Thickness(4, 0, 16, 0);
+        tuneRow.Children.Add(parBox);
+
+        tuneRow.Children.Add(Theme.MakeLabel("全局限速 (MiB/s，0 为不限速)：", 12.5, Theme.TextSecondary));
+        var speedBox = Theme.MakeTextBox("", 80); speedBox.Text = "0"; speedBox.Margin = new Thickness(4, 0, 16, 0);
+        tuneRow.Children.Add(speedBox);
+
+        var saveTuneBtn = Theme.MakeButton("应用下载调优", "primary");
+        tuneRow.Children.Add(saveTuneBtn);
+        tuneStack.Children.Add(tuneRow);
+        stack.Children.Add(Theme.MakeCard(tuneStack));
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var cur = await _client.GetDownloadSettingsAsync();
+                Dispatcher.Invoke(() =>
+                {
+                    concBox.Text = cur.MaxConcurrent.ToString();
+                    parBox.Text = cur.Parallel.ToString();
+                    speedBox.Text = cur.GlobalSpeedLimit > 0 ? (cur.GlobalSpeedLimit / 1048576.0).ToString("0.#") : "0";
+                });
+            }
+            catch { }
+        });
+
+        saveTuneBtn.Click += async (_, _) =>
+        {
+            if (!int.TryParse(concBox.Text, out int c) || !int.TryParse(parBox.Text, out int p) || !double.TryParse(speedBox.Text, out double mb))
+            {
+                MessageBox.Show(this, "请输入有效的数字参数。", "提示");
+                return;
+            }
+            try
+            {
+                await _client.SaveDownloadSettingsAsync(new DownloadTuningSettings
+                {
+                    MaxConcurrent = Math.Clamp(c, 1, 8),
+                    Parallel = Math.Clamp(p, 1, 16),
+                    GlobalSpeedLimit = mb <= 0 ? 0 : (long)(mb * 1048576)
+                });
+                await RefreshSnapshotAndDownloadsAsync();
+                MessageBox.Show(this, "下载性能配置已生效！", "成功");
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "保存失败"); }
+        };
+
+        if (!_client.Profile.IsLocal)
+        {
+            stack.Children.Add(Theme.MakeCard(Theme.MakeLabel(
+                $"提示：当前处于远程节点 [{_client.Profile.Name}] 模式。如需配置本机 Windows 的 Telegram 账号或本机代理，请点击顶部切换回「💻 本机」。",
+                13, Theme.AccentHover)));
+            return new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = stack };
+        }
+
+        // 3. Local Application Proxy Card
+        var proxyStack = new StackPanel();
+        proxyStack.Children.Add(Theme.MakeLabel("本机应用级代理 (SOCKS5 / HTTP)", 15, Theme.TextPrimary, bold: true));
+        var addProxyRow = new DockPanel { Margin = new Thickness(0, 10, 0, 10) };
+        var addProxyBtn = Theme.MakeButton("+ 添加代理", "primary");
+        addProxyBtn.Margin = new Thickness(8, 0, 0, 0);
+        var directBtn = Theme.MakeButton("切回直连模式");
+        directBtn.Margin = new Thickness(8, 0, 0, 0);
+        DockPanel.SetDock(directBtn, Dock.Right);
+        DockPanel.SetDock(addProxyBtn, Dock.Right);
+        var proxyNameBox = Theme.MakeTextBox("备注名称", 120);
+        proxyNameBox.Margin = new Thickness(0, 0, 8, 0);
+        DockPanel.SetDock(proxyNameBox, Dock.Left);
+        var proxyUrlBox = Theme.MakeTextBox("例如 socks5://127.0.0.1:1080 或 http://127.0.0.1:7890");
+        addProxyRow.Children.Add(directBtn);
+        addProxyRow.Children.Add(addProxyBtn);
+        addProxyRow.Children.Add(proxyNameBox);
+        addProxyRow.Children.Add(proxyUrlBox);
+        proxyStack.Children.Add(addProxyRow);
+
+        var proxyListPanel = new StackPanel();
+        proxyStack.Children.Add(proxyListPanel);
+        stack.Children.Add(Theme.MakeCard(proxyStack));
+
+        async Task ReloadProxiesAsync()
+        {
+            try
+            {
+                var env = await _client.GetLocalProxiesAsync();
+                proxyListPanel.Children.Clear();
+                foreach (var px in env.Proxies)
+                {
+                    var r = new DockPanel { Margin = new Thickness(0, 4, 0, 4) };
+                    var btns = new StackPanel { Orientation = Orientation.Horizontal };
+                    var useBtn = Theme.MakeButton(px.Enabled ? "✓ 已启用" : "连接启用", px.Enabled ? "active-pill" : "primary", new Thickness(9, 4, 9, 4));
+                    var probeBtn = Theme.MakeButton("测速", padding: new Thickness(9, 4, 9, 4));
+                    probeBtn.Margin = new Thickness(6, 0, 6, 0);
+                    var delPxBtn = Theme.MakeButton("删除", "danger", new Thickness(9, 4, 9, 4));
+                    var captured = px;
+                    useBtn.Click += async (_, _) => { await _client.ConnectLocalProxyAsync(captured.Id); await ReloadProxiesAsync(); };
+                    probeBtn.Click += async (_, _) => { await _client.ProbeLocalProxyAsync(captured.Id); await ReloadProxiesAsync(); };
+                    delPxBtn.Click += async (_, _) => { await _client.DeleteLocalProxyAsync(captured.Id); await ReloadProxiesAsync(); };
+                    btns.Children.Add(useBtn); btns.Children.Add(probeBtn); btns.Children.Add(delPxBtn);
+                    DockPanel.SetDock(btns, Dock.Right);
+                    r.Children.Add(btns);
+                    var lat = px.LatencyMs > 0 ? $" · {px.LatencyMs}ms" : "";
+                    r.Children.Add(Theme.MakeLabel($"{px.Label}  ({px.Address})  [{px.Status}{lat}]", 12.5, Theme.TextPrimary));
+                    proxyListPanel.Children.Add(r);
+                }
+            }
+            catch { }
+        }
+        addProxyBtn.Click += async (_, _) =>
+        {
+            if (string.IsNullOrWhiteSpace(proxyUrlBox.Text)) return;
+            try
+            {
+                await _client.AddLocalProxyAsync(proxyNameBox.Text.Trim(), proxyUrlBox.Text.Trim());
+                proxyUrlBox.Text = "";
+                await ReloadProxiesAsync();
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "添加代理失败"); }
+        };
+        directBtn.Click += async (_, _) => { try { await _client.DisconnectLocalProxyToDirectAsync(); await ReloadProxiesAsync(); } catch { } };
+        _ = ReloadProxiesAsync();
+
+        // 4. Local Telegram Account Login Card (QR + Phone/Code/2FA)
+        var accStack = new StackPanel();
+        accStack.Children.Add(Theme.MakeLabel("本机 Telegram 账号管理（扫码或手机号登录）", 15, Theme.TextPrimary, bold: true));
+        var formWrap = new WrapPanel { Margin = new Thickness(0, 10, 0, 10) };
+        var idBox = Theme.MakeTextBox("账号ID (如 primary)", 110); idBox.Text = _localAccountId ?? "primary"; idBox.Margin = new Thickness(0, 0, 8, 6);
+        var labelBox = Theme.MakeTextBox("显示名称", 110); labelBox.Text = "主账号"; labelBox.Margin = new Thickness(0, 0, 8, 6);
+        var apiIdBox = Theme.MakeTextBox("Telegram API ID", 130); apiIdBox.Margin = new Thickness(0, 0, 8, 6);
+        var apiHashBox = Theme.MakePasswordBox(210); apiHashBox.Margin = new Thickness(0, 0, 8, 6);
+        var saveAccBtn = Theme.MakeButton("保存凭据并启动扫码", "primary"); saveAccBtn.Margin = new Thickness(0, 0, 8, 6);
+        var refreshQrBtn = Theme.MakeButton("刷新登录二维码"); refreshQrBtn.Margin = new Thickness(0, 0, 8, 6);
+        formWrap.Children.Add(idBox); formWrap.Children.Add(labelBox); formWrap.Children.Add(apiIdBox); formWrap.Children.Add(apiHashBox);
+        formWrap.Children.Add(saveAccBtn); formWrap.Children.Add(refreshQrBtn);
+        accStack.Children.Add(formWrap);
+
+        _qrHintLabel = Theme.MakeLabel("填写 my.telegram.org 的 API ID 与 API Hash 后即可扫码或用手机号登录。", 12.5, Theme.TextSecondary);
+        accStack.Children.Add(_qrHintLabel);
+        _qrImageControl = new Image { Width = 200, Height = 200, Margin = new Thickness(0, 8, 0, 8), Visibility = Visibility.Collapsed };
+        accStack.Children.Add(_qrImageControl);
+
+        // Phone + Code + 2FA fallback row
+        var phoneWrap = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
+        var phoneBox = Theme.MakeTextBox("+8613800000000", 150); phoneBox.Margin = new Thickness(0, 0, 6, 6);
+        var sendCodeBtn = Theme.MakeButton("发送验证码"); sendCodeBtn.Margin = new Thickness(0, 0, 14, 6);
+        var smsBox = Theme.MakeTextBox("验证码", 100); smsBox.Margin = new Thickness(0, 0, 6, 6);
+        var subCodeBtn = Theme.MakeButton("提交验证码"); subCodeBtn.Margin = new Thickness(0, 0, 14, 6);
+        var pwd2faBox = Theme.MakePasswordBox(130); pwd2faBox.Margin = new Thickness(0, 0, 6, 6);
+        var sub2faBtn = Theme.MakeButton("提交两步密码"); sub2faBtn.Margin = new Thickness(0, 0, 0, 6);
+        phoneWrap.Children.Add(phoneBox); phoneWrap.Children.Add(sendCodeBtn);
+        phoneWrap.Children.Add(smsBox); phoneWrap.Children.Add(subCodeBtn);
+        phoneWrap.Children.Add(pwd2faBox); phoneWrap.Children.Add(sub2faBtn);
+        accStack.Children.Add(phoneWrap);
+
+        async Task StartQrFlowAsync(string accId)
+        {
+            _localAccountId = accId;
+            await _client.StartLocalQrAsync(accId);
+            await Task.Delay(700);
+            var png = await _client.GetLocalQrPngAsync(accId);
+            using var ms = new MemoryStream(png);
+            var bmp = new BitmapImage();
+            bmp.BeginInit(); bmp.CacheOption = BitmapCacheOption.OnLoad; bmp.StreamSource = ms; bmp.EndInit(); bmp.Freeze();
+            if (_qrImageControl != null) { _qrImageControl.Source = bmp; _qrImageControl.Visibility = Visibility.Visible; }
+            if (_qrHintLabel != null) _qrHintLabel.Text = "请打开手机 Telegram → 设置 → 设备 → 扫描上方二维码完成登录。";
+        }
+
+        saveAccBtn.Click += async (_, _) =>
+        {
+            if (!int.TryParse(apiIdBox.Text.Trim(), out int aid) || string.IsNullOrWhiteSpace(apiHashBox.Password))
+            {
+                MessageBox.Show(this, "请填写有效的数字 API ID 与 API Hash。", "提示");
+                return;
+            }
+            try
+            {
+                var id = string.IsNullOrWhiteSpace(idBox.Text) ? "primary" : idBox.Text.Trim();
+                await _client.SaveLocalAccountAsync(id, labelBox.Text.Trim(), aid, apiHashBox.Password.Trim());
+                await StartQrFlowAsync(id);
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "保存账号失败"); }
+        };
+        refreshQrBtn.Click += async (_, _) =>
+        {
+            try { await StartQrFlowAsync(string.IsNullOrWhiteSpace(idBox.Text) ? (_localAccountId ?? "primary") : idBox.Text.Trim()); }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "获取二维码失败"); }
+        };
+        sendCodeBtn.Click += async (_, _) =>
+        {
+            try
+            {
+                var id = _localAccountId ?? idBox.Text.Trim();
+                await _client.StartLocalPhoneAsync(id, phoneBox.Text.Trim());
+                if (_qrHintLabel != null) _qrHintLabel.Text = "验证码已发送至您的 Telegram 客户端，请在右侧输入验证码。";
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "发送验证码失败"); }
+        };
+        subCodeBtn.Click += async (_, _) =>
+        {
+            try
+            {
+                var st = await _client.SubmitLocalCodeAsync(_localAccountId ?? idBox.Text.Trim(), smsBox.Text.Trim());
+                if (_qrHintLabel != null) _qrHintLabel.Text = $"登录状态：{st.Status}（如开启了两步验证请继续提交两步密码）";
+                await BootstrapCurrentNodeAsync();
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "验证码校验失败"); }
+        };
+        sub2faBtn.Click += async (_, _) =>
+        {
+            try
+            {
+                await _client.SubmitLocalPasswordAsync(_localAccountId ?? idBox.Text.Trim(), pwd2faBox.Password);
+                pwd2faBox.Password = "";
+                await BootstrapCurrentNodeAsync();
+                MessageBox.Show(this, "Telegram 账号登录成功！", "成功");
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "两步验证失败"); }
+        };
+
+        stack.Children.Add(Theme.MakeCard(accStack));
+        return new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = stack };
+    }
+
+    // ═══════════════════ ACTIONS & OS NATIVE HELPERS ═══════════════════
+    private async Task OpenPairRemoteDialogAsync()
+    {
+        var dlg = new PairRemoteNodeDialog(this);
+        if (dlg.ShowDialog() == true && dlg.CreatedNode != null)
+        {
+            _settings.RemoteNodes.Add(dlg.CreatedNode);
+            _settings.Save();
+            await SwitchActiveNodeAsync(dlg.CreatedNode);
+        }
+    }
+
+    private async Task ChooseDefaultDirectoryAsync()
+    {
+        if (_client.Profile.IsLocal)
+        {
+            var dlg = new OpenFolderDialog
+            {
+                Title = "选择默认下载保存目录（支持任意盘符 C:\\ / D:\\ / E:\\ 与任意文件夹）",
+                Multiselect = false
+            };
+            if (Directory.Exists(_currentLocalSaveDir)) dlg.InitialDirectory = _currentLocalSaveDir;
+            if (dlg.ShowDialog(this) == true && !string.IsNullOrWhiteSpace(dlg.FolderName))
+            {
+                try
+                {
+                    await _client.SelectArbitraryLocalFolderAsync(dlg.FolderName);
+                    _currentLocalSaveDir = dlg.FolderName;
+                    _settings.LocalDefaultDownloadDir = dlg.FolderName;
+                    _settings.Save();
+                    await RefreshSnapshotAndDownloadsAsync();
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, ex.Message, "切换本地目录失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+            }
+        }
+        else
+        {
+            var picker = new RemoteDirectoryPickerDialog(this, _client, _currentRemoteSubDir);
+            if (picker.ShowDialog() == true)
+            {
+                try
+                {
+                    await _client.SelectRemoteSubdirectoryAsync(picker.SelectedPath);
+                    await RefreshSnapshotAndDownloadsAsync();
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, ex.Message, "切换远程目录失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+            }
+        }
+    }
+
+    private async Task OpenNewDownloadModalAsync(long chatId, List<MediaItem> items)
+    {
+        string initFolder = _client.Profile.IsLocal ? _currentLocalSaveDir : _currentRemoteSubDir;
+        var dlg = new NewDownloadDialog(this, _client, items, initFolder);
+        if (dlg.ShowDialog() == true && dlg.Confirmed)
+        {
+            try
+            {
+                int created = await _client.EnqueueDownloadsAsync(
+                    _localAccountId,
+                    chatId,
+                    items,
+                    _client.Profile.IsLocal ? dlg.ChosenFolder : null,
+                    _client.Profile.IsLocal ? null : dlg.ChosenFolder,
+                    dlg.SaveAsDefault,
+                    dlg.CustomFileName,
+                    dlg.FlatDirectory,
+                    dlg.StartPaused,
+                    dlg.Prioritize);
+                if (_client.Profile.IsLocal && dlg.SaveAsDefault)
+                {
+                    _currentLocalSaveDir = dlg.ChosenFolder;
+                    _settings.LocalDefaultDownloadDir = dlg.ChosenFolder;
+                    _settings.Save();
+                }
+                _checkedMediaIds.Clear();
+                await RefreshSnapshotAndDownloadsAsync();
+                SwitchTab("queue");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, "创建下载任务失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+    }
+
+    private async Task ExecuteSingleTaskActionAsync(string taskId, string action)
+    {
+        try
+        {
+            await _client.SingleTaskActionAsync(taskId, action);
+            await RefreshSnapshotAndDownloadsAsync();
+            RenderTaskRows();
+        }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, "操作失败"); }
+    }
+
+    private async Task ExecuteBatchTaskActionAsync(IEnumerable<string> ids, string action)
+    {
+        var list = ids.ToList();
+        if (list.Count == 0) return;
+        try
+        {
+            await _client.BatchDownloadActionAsync(list, action);
+            await RefreshSnapshotAndDownloadsAsync();
+            RenderTaskRows();
+        }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, "批量操作失败"); }
+    }
+
+    private async Task PromptAndDeleteTasksAsync(List<string> ids)
+    {
+        if (ids.Count == 0) return;
+        var dlg = new DeleteTasksDialog(this, ids.Count, _client.Profile.DisplayLabel);
+        if (dlg.ShowDialog() == true)
+        {
+            await DeleteTasksDirectAsync(ids, dlg.DeleteLocalFiles);
+        }
+    }
+
+    private async Task DeleteTasksDirectAsync(List<string> ids, bool deleteFiles)
+    {
+        try
+        {
+            await _client.BatchDownloadActionAsync(ids, "delete", deleteFiles);
+            foreach (var id in ids) _selectedTaskIds.Remove(id);
+            await RefreshSnapshotAndDownloadsAsync();
+            RenderTaskRows();
+        }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, "删除任务失败"); }
+    }
+
+    private static void OpenFileWithShell(string fullPath)
+    {
+        try
+        {
+            if (File.Exists(fullPath))
+                Process.Start(new ProcessStartInfo(fullPath) { UseShellExecute = true });
+        }
+        catch { }
+    }
+
+    private static void RevealFileInExplorer(string fullPath)
+    {
+        try
+        {
+            if (File.Exists(fullPath))
+                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{fullPath}\"") { UseShellExecute = true });
+            else if (Directory.Exists(Path.GetDirectoryName(fullPath)))
+                OpenFolderInExplorer(Path.GetDirectoryName(fullPath)!);
+        }
+        catch { }
+    }
+
+    private static void OpenFolderInExplorer(string folderPath)
+    {
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(folderPath))
+            {
+                Directory.CreateDirectory(folderPath);
+                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{folderPath}\"") { UseShellExecute = true });
+            }
+        }
+        catch { }
+    }
+}

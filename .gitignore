@@ -6,6 +6,10 @@
 /packaging/fnos/build/
 /packaging/fnos/*.fpk
 /packaging/fnos/*.fpk.sha256
+/clients/windows/bin/
+/clients/windows/obj/
+/clients/android/build/
+/clients/android/.keystore/
 *.sqlite3
 *.sqlite3-shm
 *.sqlite3-wal

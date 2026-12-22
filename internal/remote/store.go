@@ -82,7 +82,7 @@ func (s *Store) CreatePairing(ctx context.Context, accountID string, userID int6
 
 func (s *Store) Claim(ctx context.Context, code, deviceName string, userID int64) (string, Device, error) {
 	code, deviceName = strings.TrimSpace(strings.ToUpper(code)), strings.TrimSpace(deviceName)
-	if code == "" || deviceName == "" || len(deviceName) > 64 || userID <= 0 {
+	if code == "" || deviceName == "" || len(deviceName) > 64 || userID < 0 {
 		return "", Device{}, ErrPairingInvalid
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -104,9 +104,10 @@ func (s *Store) Claim(ctx context.Context, code, deviceName string, userID int64
 	if parseErr != nil || used || !expires.After(time.Now().UTC()) {
 		return "", Device{}, ErrPairingInvalid
 	}
-	if expectedUserID != userID {
+	if userID > 0 && expectedUserID != userID {
 		return "", Device{}, ErrIdentityMismatch
 	}
+	claimedUserID := expectedUserID
 	deviceRaw, err := randomBytes(12)
 	if err != nil {
 		return "", Device{}, err
@@ -118,7 +119,7 @@ func (s *Store) Claim(ctx context.Context, code, deviceName string, userID int64
 	deviceID := base64.RawURLEncoding.EncodeToString(deviceRaw)
 	token := base64.RawURLEncoding.EncodeToString(tokenRaw)
 	now := time.Now().UTC()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO remote_devices(id,name,account_id,telegram_user_id,token_hash,created_at,last_seen) VALUES(?,?,?,?,?,?,?)`, deviceID, deviceName, accountID, userID, tokenHash(token), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO remote_devices(id,name,account_id,telegram_user_id,token_hash,created_at,last_seen) VALUES(?,?,?,?,?,?,?)`, deviceID, deviceName, accountID, claimedUserID, tokenHash(token), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)); err != nil {
 		return "", Device{}, err
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE remote_pairings SET used=1 WHERE code_hash=? AND used=0`, tokenHash(code))
@@ -131,7 +132,7 @@ func (s *Store) Claim(ctx context.Context, code, deviceName string, userID int64
 	if err := tx.Commit(); err != nil {
 		return "", Device{}, err
 	}
-	return token, Device{ID: deviceID, Name: deviceName, AccountID: accountID, UserID: userID, CreatedAt: now, LastSeen: now}, nil
+	return token, Device{ID: deviceID, Name: deviceName, AccountID: accountID, UserID: claimedUserID, CreatedAt: now, LastSeen: now}, nil
 }
 
 func (s *Store) Authenticate(ctx context.Context, token string) (Device, error) {

@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   verify:
-    name: Go, UI & fnOS Packaging Checks
+    name: Core, Native Windows, Native Android & fnOS Checks
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -18,7 +18,7 @@ jobs:
 
       - name: Check LF line endings on shell & CGI scripts
         run: |
-          if grep -rnU $'\r' packaging/ tests/*.sh Makefile Dockerfile compose.yaml; then
+          if grep -rnU $'\r' packaging/ clients/android/*.sh tests/*.sh Makefile Dockerfile compose.yaml; then
             echo "CRLF line endings detected!" >&2
             exit 1
           fi
@@ -28,12 +28,28 @@ jobs:
         with:
           go-version: '1.24.x'
 
+      - name: Setup .NET 8 (Windows Native WPF Cross-Targeting)
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Setup Java 17 & Android SDK 34
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK Build-Tools 34
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-34 build-tools;34.0.0'
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '20'
 
-      - name: Check gofmt
+      - name: Check gofmt & go vet
         run: |
           unformatted=$(gofmt -l .)
           if [ -n "${unformatted}" ]; then
@@ -41,22 +57,21 @@ jobs:
             echo "${unformatted}" >&2
             exit 1
           fi
-
-      - name: Run go vet
-        run: go vet ./...
+          go vet ./...
 
       - name: Run Go tests with race detector
         run: go test -race ./...
 
-      - name: Cross-compile (Linux, macOS, Windows)
-        run: make cross-build
+      - name: Build Native Windows Desktop App (WPF) & Native Android APK
+        run: |
+          make cross-build
+          make windows-native DOTNET=dotnet
+          make android-apk
 
-      - name: Run Node UI & performance tests
+      - name: Run Server Web UI & fnOS packaging contract tests
         run: |
           for t in tests/*.cjs; do
             [ "$(basename "$t")" = "proxy_ui_helpers.cjs" ] && continue
             node --test "$t"
           done
-
-      - name: Run fnOS packaging contract tests
-        run: python3 -m unittest -v tests/fnos_packaging_contract_test.py
+          python3 -m unittest -v tests/fnos_packaging_contract_test.py

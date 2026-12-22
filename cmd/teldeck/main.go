@@ -40,6 +40,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	configureRuntimeNetworkEnv(cfg.DNSServers)
 	if cfg.TLSCertFile != "" {
 		if err := validateTLSFiles(cfg.TLSCertFile, cfg.TLSKeyFile); err != nil {
 			log.Fatal(err)
@@ -73,7 +74,8 @@ func main() {
 	if os.Getenv("TRIM_API_TOKEN") != "" {
 		rootProvider = fnosapi.Client{}
 	}
-	dependencies := appserver.Dependencies{Queue: store, Catalog: catalogStore, Remote: remoteStore, DownloadDir: cfg.DownloadDir, DownloadRoots: rootProvider, Info: appserver.Info{Version: version}}
+	allowAnyRoot := rootProvider == nil && !cfg.RestrictDownloadDir
+	dependencies := appserver.Dependencies{Queue: store, Catalog: catalogStore, Remote: remoteStore, DownloadDir: cfg.DownloadDir, DownloadRoots: rootProvider, AllowAnyDownloadRoot: allowAnyRoot, Info: appserver.Info{Version: version}}
 	if err := appserver.RecoverActiveDownloadDeletions(context.Background(), dependencies); err != nil {
 		log.Fatal(err)
 	}

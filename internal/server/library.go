@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,16 +25,20 @@ import (
 
 const downloadDirectorySetting = "download_directory"
 const downloadRootSetting = "download_root"
+const customDownloadRootsSetting = "custom_download_roots"
 const downloadTrashDirectory = ".teldeck-trash"
 const downloadDeletionJournal = "deletion-journal.json"
 
 var downloadDeletionMu sync.Mutex
 
 type downloadDirectoryList struct {
-	Selected    string   `json:"selected"`
-	Directories []string `json:"directories"`
-	Root        string   `json:"root"`
-	Roots       []string `json:"roots"`
+	Selected     string   `json:"selected"`
+	Directories  []string `json:"directories"`
+	Root         string   `json:"root"`
+	Roots        []string `json:"roots"`
+	FnOS         bool     `json:"fnos"`
+	AllowAnyRoot bool     `json:"allow_any_root"`
+	Platform     string   `json:"platform"`
 }
 
 type downloadDirectoryEntry struct {
@@ -66,6 +71,42 @@ func registerLibraryRoutes(mux *http.ServeMux, deps Dependencies) {
 	})
 	mux.HandleFunc("GET /api/download-directories/children", func(w http.ResponseWriter, r *http.Request) {
 		writeDownloadDirectoryChildren(w, r, deps)
+	})
+	mux.HandleFunc("POST /api/download-directories/roots", func(w http.ResponseWriter, r *http.Request) {
+		if !deps.AllowAnyDownloadRoot {
+			writeError(w, http.StatusForbidden, fmt.Errorf("custom host directories are disabled in sandboxed mode"))
+			return
+		}
+		var body struct {
+			Path   string `json:"path"`
+			Select bool   `json:"select"`
+			Create bool   `json:"create"`
+		}
+		if !decodeJSON(w, r, &body) {
+			return
+		}
+		downloadDeletionMu.Lock()
+		defer downloadDeletionMu.Unlock()
+		canonical, err := registerCustomDownloadRoot(r.Context(), deps, body.Path, body.Create)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.Select {
+			if oldRoot, oldErr := activeDownloadRoot(r.Context(), deps); oldErr == nil && oldRoot != canonical {
+				_ = recoverDownloadTrash(r.Context(), oldRoot, deps.Queue)
+			}
+			if err := deps.Queue.SetSetting(r.Context(), downloadRootSetting, canonical); err != nil {
+				writeError(w, http.StatusInternalServerError, err)
+				return
+			}
+			if err := deps.Queue.SetSetting(r.Context(), downloadDirectorySetting, ""); err != nil {
+				writeError(w, http.StatusInternalServerError, err)
+				return
+			}
+		}
+		roots, _ := allowedDownloadRoots(r.Context(), deps)
+		writeJSON(w, http.StatusCreated, map[string]any{"root": canonical, "roots": roots})
 	})
 	mux.HandleFunc("POST /api/download-directories", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -392,8 +433,9 @@ func writeDownloadDirectories(w http.ResponseWriter, r *http.Request, deps Depen
 		return
 	}
 	roots, _ := allowedDownloadRoots(r.Context(), deps)
+	fnosMode := deps.DownloadRoots != nil
 	if r.URL.Query().Get("mode") == "roots" || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Directory-Mode")), "roots") {
-		writeJSON(w, http.StatusOK, downloadDirectoryList{Selected: selected, Directories: []string{}, Root: root, Roots: roots})
+		writeJSON(w, http.StatusOK, downloadDirectoryList{Selected: selected, Directories: []string{}, Root: root, Roots: roots, FnOS: fnosMode, AllowAnyRoot: deps.AllowAnyDownloadRoot, Platform: runtime.GOOS})
 		return
 	}
 	directories, err := listDownloadDirectories(root)
@@ -401,7 +443,7 @@ func writeDownloadDirectories(w http.ResponseWriter, r *http.Request, deps Depen
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, downloadDirectoryList{Selected: selected, Directories: directories, Root: root, Roots: roots})
+	writeJSON(w, http.StatusOK, downloadDirectoryList{Selected: selected, Directories: directories, Root: root, Roots: roots, FnOS: fnosMode, AllowAnyRoot: deps.AllowAnyDownloadRoot, Platform: runtime.GOOS})
 }
 
 func writeDownloadDirectoryChildren(w http.ResponseWriter, r *http.Request, deps Dependencies) {
@@ -419,7 +461,7 @@ func writeDownloadDirectoryChildren(w http.ResponseWriter, r *http.Request, deps
 	} else {
 		roots, listErr := allowedDownloadRoots(r.Context(), deps)
 		if listErr != nil {
-			writeError(w, http.StatusConflict, fmt.Errorf("cannot verify fnOS directory authorization: %w", listErr))
+			writeError(w, http.StatusConflict, fmt.Errorf("cannot verify download directory authorization: %w", listErr))
 			return
 		}
 		found := false
@@ -430,8 +472,18 @@ func writeDownloadDirectoryChildren(w http.ResponseWriter, r *http.Request, deps
 				break
 			}
 		}
+		if !found && deps.AllowAnyDownloadRoot {
+			if canonical, regErr := registerCustomDownloadRoot(r.Context(), deps, requestedRoot, false); regErr == nil {
+				root = canonical
+				found = true
+			}
+		}
 		if !found {
-			writeError(w, http.StatusBadRequest, fmt.Errorf("fnOS directory is not authorized for this application"))
+			if deps.DownloadRoots != nil {
+				writeError(w, http.StatusBadRequest, fmt.Errorf("fnOS directory is not authorized for this application"))
+			} else {
+				writeError(w, http.StatusBadRequest, fmt.Errorf("download directory is not authorized"))
+			}
 			return
 		}
 	}
@@ -586,7 +638,13 @@ func updateSelectedDownloadDirectory(w http.ResponseWriter, r *http.Request, dep
 		return
 	}
 	if body.Root != "" {
-		err = deps.Queue.SetDownloadLocationUnlessActive(r.Context(), downloadRootSetting, root, downloadDirectorySetting, relative)
+		if deps.AllowAnyDownloadRoot {
+			if err = deps.Queue.SetSetting(r.Context(), downloadRootSetting, root); err == nil {
+				err = deps.Queue.SetSetting(r.Context(), downloadDirectorySetting, relative)
+			}
+		} else {
+			err = deps.Queue.SetDownloadLocationUnlessActive(r.Context(), downloadRootSetting, root, downloadDirectorySetting, relative)
+		}
 	} else {
 		err = deps.Queue.SetSetting(r.Context(), downloadDirectorySetting, relative)
 	}
@@ -601,8 +659,8 @@ func openLocalMedia(ctx context.Context, deps Dependencies, accountID string, ch
 	if thumbnail {
 		return nil, "", "", nil
 	}
-	root, err := activeDownloadRoot(ctx, deps)
-	if err != nil {
+	roots, err := allowedDownloadRoots(ctx, deps)
+	if err != nil || len(roots) == 0 {
 		return nil, "", "", err
 	}
 	media, err := deps.Catalog.GetMedia(ctx, accountID, chatID, messageID)
@@ -618,36 +676,46 @@ func openLocalMedia(ctx context.Context, deps Dependencies, accountID string, ch
 		if task.Status != queue.StatusCompleted || task.AccountID != accountID || task.ChatID != chatID || task.MessageID != messageID {
 			continue
 		}
-		absoluteRoot, rootErr := filepath.Abs(root)
 		absoluteTarget, targetErr := filepath.Abs(task.TargetPath)
-		if rootErr != nil || targetErr != nil {
+		if targetErr != nil {
 			continue
 		}
-		relative, relErr := filepath.Rel(absoluteRoot, absoluteTarget)
-		if relErr != nil {
+		var resolvedTarget string
+		for _, root := range roots {
+			absoluteRoot, rootErr := filepath.Abs(root)
+			if rootErr != nil {
+				continue
+			}
+			relative, relErr := filepath.Rel(absoluteRoot, absoluteTarget)
+			if relErr != nil {
+				continue
+			}
+			target, _, resolveErr := resolveDownloadPath(root, filepath.ToSlash(relative))
+			if resolveErr == nil && target == absoluteTarget {
+				resolvedTarget = target
+				break
+			}
+		}
+		if resolvedTarget == "" {
 			continue
 		}
-		target, _, resolveErr := resolveDownloadPath(root, filepath.ToSlash(relative))
-		if resolveErr != nil || target != absoluteTarget {
-			continue
-		}
-		_, active := taskOwnership(tasks, target)
+		_, active := taskOwnership(tasks, resolvedTarget)
 		if active {
 			continue
 		}
-		info, statErr := os.Lstat(target)
+		info, statErr := os.Lstat(resolvedTarget)
 		if statErr != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		file, openErr := os.Open(target)
+		file, openErr := os.Open(resolvedTarget)
 		if openErr != nil {
 			return nil, "", "", openErr
 		}
 		contentType := media.MIMEType
 		if contentType == "" {
-			contentType = mime.TypeByExtension(filepath.Ext(target))
+			contentType = mime.TypeByExtension(filepath.Ext(resolvedTarget))
 		}
-		return file, filepath.Base(target), contentType, nil
+		return file, filepath.Base(resolvedTarget), contentType, nil
 	}
 	return nil, "", "", nil
 }
@@ -691,6 +759,72 @@ func RecoverActiveDownloadDeletions(ctx context.Context, deps Dependencies) erro
 	return RecoverDownloadDeletions(ctx, root, deps.Queue)
 }
 
+func loadSavedCustomRoots(ctx context.Context, store *queue.Store) []string {
+	if store == nil {
+		return nil
+	}
+	raw, err := store.GetSetting(ctx, customDownloadRootsSetting)
+	if err != nil || strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var saved []string
+	if json.Unmarshal([]byte(raw), &saved) != nil {
+		return nil
+	}
+	return saved
+}
+
+func registerCustomDownloadRoot(ctx context.Context, deps Dependencies, rawPath string, create bool) (string, error) {
+	cleaned := strings.TrimSpace(rawPath)
+	if cleaned == "" || strings.ContainsRune(cleaned, 0) {
+		return "", fmt.Errorf("directory path is required")
+	}
+	absPath, err := filepath.Abs(cleaned)
+	if err != nil {
+		return "", fmt.Errorf("invalid directory path: %w", err)
+	}
+	if create {
+		if mkErr := os.MkdirAll(absPath, 0o750); mkErr != nil {
+			return "", fmt.Errorf("cannot create directory: %w", mkErr)
+		}
+	}
+	linfo, err := os.Lstat(absPath)
+	if err != nil {
+		return "", fmt.Errorf("directory does not exist: %w", err)
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("symbolic link root directories are not allowed")
+	}
+	canonical, err := filepath.EvalSymlinks(absPath)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve directory: %w", err)
+	}
+	info, err := os.Stat(canonical)
+	if err != nil || !info.IsDir() {
+		return "", fmt.Errorf("path is not a directory")
+	}
+	if err := checkWriteTraverseDir(canonical); err != nil {
+		return "", fmt.Errorf("directory is not writable by the application")
+	}
+	if deps.Queue != nil {
+		saved := loadSavedCustomRoots(ctx, deps.Queue)
+		exists := false
+		for _, item := range saved {
+			if item == canonical {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			saved = append(saved, canonical)
+			if encoded, mErr := json.Marshal(saved); mErr == nil {
+				_ = deps.Queue.SetSetting(ctx, customDownloadRootsSetting, string(encoded))
+			}
+		}
+	}
+	return canonical, nil
+}
+
 func allowedDownloadRoots(ctx context.Context, deps Dependencies) ([]string, error) {
 	primary, err := filepath.Abs(deps.DownloadDir)
 	if err != nil {
@@ -700,31 +834,48 @@ func allowedDownloadRoots(ctx context.Context, deps Dependencies) ([]string, err
 		return nil, err
 	}
 	roots := []string{primary}
-	if deps.DownloadRoots == nil {
-		return roots, nil
-	}
-	paths, err := deps.DownloadRoots.SharedAccessibleFolders(ctx)
-	if err != nil {
-		return roots, err
-	}
 	seen := map[string]bool{primary: true}
-	for _, candidate := range paths {
+	addCandidate := func(candidate string, allowSymlinkParent bool) {
 		candidate = strings.TrimSpace(candidate)
 		if candidate == "" || !filepath.IsAbs(candidate) {
-			continue
+			return
 		}
-		canonical, err := filepath.EvalSymlinks(candidate)
-		if err != nil || canonical != candidate {
-			continue
+		canonical, evalErr := filepath.EvalSymlinks(candidate)
+		if evalErr != nil {
+			return
 		}
-		info, err := os.Stat(canonical)
-		if err != nil || !info.IsDir() || seen[canonical] {
-			continue
+		if !allowSymlinkParent && canonical != candidate {
+			return
+		}
+		info, statErr := os.Stat(canonical)
+		if statErr != nil || !info.IsDir() || seen[canonical] {
+			return
 		}
 		seen[canonical] = true
 		roots = append(roots, canonical)
 	}
-	if len(roots) > 1 {
+	if deps.DownloadRoots != nil {
+		paths, sharedErr := deps.DownloadRoots.SharedAccessibleFolders(ctx)
+		if sharedErr == nil {
+			for _, candidate := range paths {
+				addCandidate(candidate, false)
+			}
+		}
+	}
+	if deps.AllowAnyDownloadRoot {
+		if deps.Queue != nil {
+			if current, curErr := deps.Queue.GetSetting(ctx, downloadRootSetting); curErr == nil && current != "" {
+				addCandidate(current, true)
+			}
+			for _, custom := range loadSavedCustomRoots(ctx, deps.Queue) {
+				addCandidate(custom, true)
+			}
+		}
+		for _, sysRoot := range systemDefaultRoots() {
+			addCandidate(sysRoot, true)
+		}
+	}
+	if len(roots) > 1 && !deps.AllowAnyDownloadRoot {
 		sort.Strings(roots[1:])
 	}
 	return roots, nil
@@ -744,31 +895,48 @@ func activeDownloadRoot(ctx context.Context, deps Dependencies) (string, error) 
 	}
 	roots, err := allowedDownloadRoots(ctx, deps)
 	if err != nil {
-		return "", fmt.Errorf("cannot verify selected fnOS directory: %w", err)
+		return "", fmt.Errorf("cannot verify selected download directory: %w", err)
 	}
 	for _, root := range roots {
 		if root == selected {
 			return root, nil
 		}
 	}
-	return "", fmt.Errorf("selected fnOS directory is no longer authorized")
+	if deps.AllowAnyDownloadRoot {
+		if canonical, regErr := registerCustomDownloadRoot(ctx, deps, selected, false); regErr == nil {
+			return canonical, nil
+		}
+	}
+	if deps.DownloadRoots != nil {
+		return "", fmt.Errorf("selected fnOS directory is no longer authorized")
+	}
+	return "", fmt.Errorf("selected download directory is no longer available")
 }
 
 func selectDownloadRoot(ctx context.Context, deps Dependencies, requested string) (string, error) {
 	requested = strings.TrimSpace(requested)
 	roots, err := allowedDownloadRoots(ctx, deps)
 	if err != nil {
-		return "", fmt.Errorf("cannot verify fnOS directory authorization: %w", err)
+		return "", fmt.Errorf("cannot verify download directory authorization: %w", err)
 	}
 	for _, root := range roots {
 		if root == requested {
 			if err := checkWriteTraverseDir(root); err != nil {
-				return "", fmt.Errorf("fnOS directory is not writable by the application")
+				if deps.DownloadRoots != nil {
+					return "", fmt.Errorf("fnOS directory is not writable by the application")
+				}
+				return "", fmt.Errorf("download directory is not writable by the application")
 			}
 			return root, nil
 		}
 	}
-	return "", fmt.Errorf("fnOS directory is not authorized for this application")
+	if deps.AllowAnyDownloadRoot {
+		return registerCustomDownloadRoot(ctx, deps, requested, false)
+	}
+	if deps.DownloadRoots != nil {
+		return "", fmt.Errorf("fnOS directory is not authorized for this application")
+	}
+	return "", fmt.Errorf("download directory is not authorized for this application")
 }
 
 func reservedDownloadPath(relative string) bool {
