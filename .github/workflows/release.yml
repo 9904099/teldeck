@@ -1,0 +1,115 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  release:
+    name: Build Binaries, fnOS Package & Publish Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Verify Go, UI & fnOS Packaging Contracts
+        run: |
+          go vet ./...
+          go test -race ./...
+          python3 -m unittest -v tests/fnos_packaging_contract_test.py
+          for t in tests/*.cjs; do
+            [ "$(basename "$t")" = "proxy_ui_helpers.cjs" ] && continue
+            node --test "$t"
+          done
+
+      - name: Build Cross-Platform Archives
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          make cross-build VERSION="${VERSION}"
+          mkdir -p release-assets
+          cp LICENSE README.md CHANGELOG.md dist/
+          tar -C dist -czf "release-assets/teldeck_${VERSION}_linux_amd64.tar.gz" teldeck-linux-amd64 LICENSE README.md CHANGELOG.md
+          tar -C dist -czf "release-assets/teldeck_${VERSION}_linux_arm64.tar.gz" teldeck-linux-arm64 LICENSE README.md CHANGELOG.md
+          tar -C dist -czf "release-assets/teldeck_${VERSION}_darwin_arm64.tar.gz" teldeck-darwin-arm64 LICENSE README.md CHANGELOG.md
+          (cd dist && zip -q "../release-assets/teldeck_${VERSION}_windows_amd64.zip" teldeck-windows-amd64.exe LICENSE README.md CHANGELOG.md)
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+
+      - name: Build fnOS Native FPK (when fnpack URL is configured)
+        env:
+          FNPACK_DOWNLOAD_URL: ${{ vars.FNPACK_DOWNLOAD_URL }}
+        run: |
+          if [ -z "${FNPACK_DOWNLOAD_URL}" ]; then
+            echo "FNPACK_DOWNLOAD_URL repository variable not set; skipping automated .fpk build (upload local Teldeck_<version>_x86.fpk or configure vars.FNPACK_DOWNLOAD_URL)."
+            exit 0
+          fi
+          mkdir -p .tools
+          curl -fsSL "${FNPACK_DOWNLOAD_URL}" -o .tools/fnpack
+          chmod +x .tools/fnpack
+          VERSION="${GITHUB_REF_NAME#v}"
+          sed -i "s/^version[[:space:]]*=.*/version                    = ${VERSION}/" packaging/fnos/manifest
+          FNPACK_BIN="$PWD/.tools/fnpack" FNPACK_FLAGS="--nosign" bash packaging/fnos/build.sh
+          cp packaging/fnos/Teldeck_${VERSION}_x86.fpk* release-assets/
+          (cd release-assets && sha256sum Teldeck_* >> SHA256SUMS.txt)
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*
+
+  container:
+    name: Publish Multi-Arch GHCR Container Image
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ github.ref_name }}

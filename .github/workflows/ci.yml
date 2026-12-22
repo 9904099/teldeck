@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Go, UI & fnOS Packaging Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check LF line endings on shell & CGI scripts
+        run: |
+          if grep -rnU $'\r' packaging/ tests/*.sh Makefile Dockerfile compose.yaml; then
+            echo "CRLF line endings detected!" >&2
+            exit 1
+          fi
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Check gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "${unformatted}" ]; then
+            echo "Unformatted Go files:" >&2
+            echo "${unformatted}" >&2
+            exit 1
+          fi
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run Go tests with race detector
+        run: go test -race ./...
+
+      - name: Cross-compile (Linux, macOS, Windows)
+        run: make cross-build
+
+      - name: Run Node UI & performance tests
+        run: |
+          for t in tests/*.cjs; do
+            [ "$(basename "$t")" = "proxy_ui_helpers.cjs" ] && continue
+            node --test "$t"
+          done
+
+      - name: Run fnOS packaging contract tests
+        run: python3 -m unittest -v tests/fnos_packaging_contract_test.py

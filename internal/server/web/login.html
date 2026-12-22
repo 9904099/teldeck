@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>应用登录 · Teldeck</title>
+  <link rel="stylesheet" href="/login.css?v=2.0.0">
+</head>
+<body>
+  <main class="login-card">
+    <div class="mark">T</div>
+    <h1>应用登录</h1>
+    <p>登录后才能访问 Telegram 账号、会话、媒体和下载队列。</p>
+    <div id="login-error" role="alert" aria-live="polite"></div>
+    <form id="login-form" autocomplete="on">
+      <label>用户名<input name="username" required maxlength="64" autocomplete="username" autofocus></label>
+      <label>密码<input name="password" type="password" required maxlength="1024" autocomplete="current-password"></label>
+      <button type="submit">登录</button>
+    </form>
+    <small id="service-version">正在检查服务…</small>
+  </main>
+  <script src="/login.js?v=2.0.0"></script>
+</body>
+</html>

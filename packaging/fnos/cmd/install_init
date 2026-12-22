@@ -1,0 +1,71 @@
+#!/bin/bash
+set -eu
+export LC_ALL=C
+
+# fnOS 1.2.0401 invokes install_init during an in-place upgrade without
+# install-wizard answers. Upgrade validation lives in upgrade_init/upgrade_callback.
+if [ -n "${TRIM_OLD_APPVER:-}" ]; then
+  exit 0
+fi
+
+fail() {
+  printf '%s\n' "$1" >> "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+  exit 1
+}
+
+validate_https_origin() {
+  local value=$1
+  local label=$2
+  [[ "${value}" =~ ^https://([A-Za-z0-9.-]+)(:([0-9]{1,5}))?$ ]] || fail "${label}必须是精确 HTTPS Origin（不含路径、参数或用户信息）"
+  local host=${BASH_REMATCH[1]}
+  local port=${BASH_REMATCH[3]:-}
+  case "${host}" in
+    .*|*.|*..*|-*|*-) fail "${label}主机名格式无效" ;;
+  esac
+  if [ -n "${port}" ]; then
+    local p=$((10#${port}))
+    [ "${p}" -ge 1 ] && [ "${p}" -le 65535 ] || fail "${label}端口必须在 1–65535 之间"
+  fi
+}
+
+validate_remote_listen() {
+  local value=$1
+  [[ "${value}" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3}):([0-9]{1,5})$ ]] || fail "移动 API 监听地址必须是 IPv4:端口"
+  local o1=$((10#${BASH_REMATCH[1]}))
+  local o2=$((10#${BASH_REMATCH[2]}))
+  local o3=$((10#${BASH_REMATCH[3]}))
+  local o4=$((10#${BASH_REMATCH[4]}))
+  local port=$((10#${BASH_REMATCH[5]}))
+  for oct in "${o1}" "${o2}" "${o3}" "${o4}"; do
+    [ "${oct}" -ge 0 ] && [ "${oct}" -le 255 ] || fail "移动 API IPv4 地址无效"
+  done
+  [ "${o1}" -ne 0 ] || fail "移动 API 不允许绑定 0.0.0.0 或 0.x 网段"
+  [ "${o1}" -ne 127 ] || fail "移动 API 不允许绑定回环地址 127.x"
+  [ "${o1}" -lt 224 ] || fail "移动 API 必须绑定单播 IPv4 地址"
+  [ "${port}" -ge 1024 ] && [ "${port}" -le 65535 ] || fail "移动 API 端口必须在 1024–65535 之间"
+}
+
+admin_password=${wizard_admin_password:-}
+app_port=${wizard_app_port:-}
+access_origin=${wizard_access_origin:-}
+frame_ancestor=${wizard_frame_ancestor:-}
+remote_listen=${wizard_remote_listen:-}
+
+[ "${wizard_agree_terms:-false}" = "true" ] || fail "必须确认使用范围"
+[ "${#admin_password}" -ge 12 ] || fail "管理员密码至少 12 个字符"
+[ "${#admin_password}" -le 72 ] || fail "管理员密码不能超过 72 个字符"
+case "${admin_password}" in *$'\n'*|*$'\r'*) fail "管理员密码必须是单行" ;; esac
+[[ "${admin_password}" =~ ^[\ -~]{12,72}$ ]] || fail "管理员密码必须是 12–72 个 ASCII 可打印字符"
+
+[[ "${app_port}" =~ ^[0-9]{4,5}$ ]] || fail "HTTPS 管理端口必须在 1024–65535 之间"
+port_num=$((10#${app_port}))
+[ "${port_num}" -ge 1024 ] && [ "${port_num}" -le 65535 ] || fail "HTTPS 管理端口必须在 1024–65535 之间"
+
+validate_https_origin "${access_origin}" "管理入口 Origin "
+if [ -n "${frame_ancestor}" ]; then
+  validate_https_origin "${frame_ancestor}" "嵌入桌面 Origin "
+fi
+if [ -n "${remote_listen}" ]; then
+  validate_remote_listen "${remote_listen}"
+fi
+exit 0

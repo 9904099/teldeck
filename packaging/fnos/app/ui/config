@@ -1,0 +1,11 @@
+{
+  ".url": {
+    "teldeck.Application": {
+      "title": "Teldeck",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "url": "/cgi/ThirdParty/teldeck/index.cgi",
+      "allUsers": false
+    }
+  }
+}

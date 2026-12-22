@@ -1,0 +1,77 @@
+#!/bin/bash
+set -eu
+export LC_ALL=C
+
+# fnOS 1.2.0401 invokes install_callback during an in-place upgrade without
+# install-wizard answers. Upgrade state changes belong in upgrade_callback.
+if [ -n "${TRIM_OLD_APPVER:-}" ]; then
+  exit 0
+fi
+
+DATA_DIR="${TRIM_PKGVAR}/data"
+AUTH_DIR="${DATA_DIR}/auth"
+TLS_DIR="${DATA_DIR}/tls"
+RUNTIME_DIR="${TRIM_PKGVAR}/runtime"
+BIN="${TRIM_APPDEST}/server/teldeck"
+app_port=${wizard_app_port:-}
+access_origin=${wizard_access_origin:-}
+frame_ancestor=${wizard_frame_ancestor:-}
+admin_password=${wizard_admin_password:-}
+remote_listen=${wizard_remote_listen:-}
+
+[[ "${app_port}" =~ ^[0-9]{4,5}$ ]]
+port_num=$((10#${app_port}))
+[ "${port_num}" -ge 1024 ] && [ "${port_num}" -le 65535 ]
+
+case "${admin_password}" in *$'\n'*|*$'\r'*) exit 1 ;; esac
+[[ "${admin_password}" =~ ^[\ -~]{12,72}$ ]]
+
+[[ "${access_origin}" =~ ^https://([A-Za-z0-9.-]+)(:([0-9]{1,5}))?$ ]]
+origin_host=${BASH_REMATCH[1]}
+case "${origin_host}" in .*|*.|*..*|-*|*-) exit 1 ;; esac
+if [ -n "${BASH_REMATCH[3]:-}" ]; then
+  origin_port=$((10#${BASH_REMATCH[3]}))
+  [ "${origin_port}" -ge 1 ] && [ "${origin_port}" -le 65535 ]
+fi
+
+if [ -n "${frame_ancestor}" ]; then
+  [[ "${frame_ancestor}" =~ ^https://([A-Za-z0-9.-]+)(:([0-9]{1,5}))?$ ]]
+  case "${BASH_REMATCH[1]}" in .*|*.|*..*|-*|*-) exit 1 ;; esac
+  if [ -n "${BASH_REMATCH[3]:-}" ]; then
+    fa_port=$((10#${BASH_REMATCH[3]}))
+    [ "${fa_port}" -ge 1 ] && [ "${fa_port}" -le 65535 ]
+  fi
+fi
+
+if [ -n "${remote_listen}" ]; then
+  [[ "${remote_listen}" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3}):([0-9]{1,5})$ ]]
+  for idx in 1 2 3 4; do
+    oct=$((10#${BASH_REMATCH[${idx}]}))
+    [ "${oct}" -ge 0 ] && [ "${oct}" -le 255 ]
+  done
+  first_oct=$((10#${BASH_REMATCH[1]}))
+  remote_port=$((10#${BASH_REMATCH[5]}))
+  [ "${first_oct}" -ne 0 ] && [ "${first_oct}" -ne 127 ] && [ "${first_oct}" -lt 224 ]
+  [ "${remote_port}" -ge 1024 ] && [ "${remote_port}" -le 65535 ]
+fi
+
+umask 077
+mkdir -p "${AUTH_DIR}" "${TLS_DIR}" "${DATA_DIR}/accounts" "${DATA_DIR}/sessions" "${RUNTIME_DIR}"
+printf '%s\n' "${app_port}" > "${RUNTIME_DIR}/app.port"
+printf '%s\n' "${access_origin}" > "${RUNTIME_DIR}/access.origin"
+printf '%s\n%s\n' "${access_origin}" "${frame_ancestor}" > "${RUNTIME_DIR}/web.access"
+printf '%s\n' "${remote_listen}" > "${RUNTIME_DIR}/remote.listen"
+printf '%s\n' "${admin_password}" | "${BIN}" hash-password > "${AUTH_DIR}/password.bcrypt"
+chmod 600 "${AUTH_DIR}/password.bcrypt" "${RUNTIME_DIR}/app.port" "${RUNTIME_DIR}/access.origin" "${RUNTIME_DIR}/web.access" "${RUNTIME_DIR}/remote.listen"
+
+if [[ "${origin_host}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+  san="IP:${origin_host}"
+else
+  san="DNS:${origin_host}"
+fi
+openssl req -x509 -newkey rsa:3072 -sha256 -days 825 -nodes \
+  -keyout "${TLS_DIR}/server.key" -out "${TLS_DIR}/server.crt" \
+  -subj "/CN=${origin_host}" -addext "subjectAltName=${san}"
+chmod 600 "${TLS_DIR}/server.key"
+chmod 644 "${TLS_DIR}/server.crt"
+exit 0

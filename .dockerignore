@@ -1,0 +1,9 @@
+.git
+.tools
+runtime
+data
+downloads
+dist
+teldeck
+*.sqlite3
+*.part

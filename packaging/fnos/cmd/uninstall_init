@@ -1,0 +1,7 @@
+#!/bin/bash
+set -eu
+main="/var/apps/${TRIM_APPNAME}/cmd/main"
+if [ -x "${main}" ]; then
+  exec "${main}" stop
+fi
+exit 0

@@ -1,0 +1,103 @@
+[
+  {
+    "stepTitle": "使用范围",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "Teldeck 只读取当前登录 Telegram 账号已有权限的聊天与媒体，不绕过内容保护、自毁、转发限制或访问控制。账号凭据、Session、数据库和下载文件仅保存在您的飞牛本机。"
+      },
+      {
+        "type": "switch",
+        "field": "wizard_agree_terms",
+        "label": "我确认仅下载自己有权访问和保存的内容",
+        "rules": [
+          {
+            "required": true,
+            "message": "请确认使用范围"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "stepTitle": "应用配置",
+    "items": [
+      {
+        "type": "text",
+        "field": "wizard_app_port",
+        "label": "HTTPS 管理端口",
+        "initValue": "18787",
+        "rules": [
+          {
+            "required": true,
+            "message": "请输入端口号"
+          },
+          {
+            "pattern": "^([1-9][0-9]{3,4})$",
+            "message": "请输入 1024–65535 之间的端口号"
+          }
+        ],
+        "helpText": "Teldeck 本地 HTTPS 监听端口（默认 18787，范围 1024–65535）。"
+      },
+      {
+        "type": "text",
+        "field": "wizard_access_origin",
+        "label": "管理入口 Origin",
+        "initValue": "https://192.168.1.100:18787",
+        "rules": [
+          {
+            "required": true,
+            "message": "请输入完整 HTTPS Origin"
+          },
+          {
+            "pattern": "^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$",
+            "message": "必须是精确 HTTPS Origin（如 https://192.168.1.100:18787 或 https://teldeck.example.com，不含路径）"
+          }
+        ],
+        "helpText": "必须与浏览器地址栏访问地址逐字符一致（用于登录同源校验及自签证书 SAN）。若经反向代理使用 443 端口可省略端口号。"
+      },
+      {
+        "type": "text",
+        "field": "wizard_frame_ancestor",
+        "label": "允许嵌入的飞牛桌面 Origin（可选）",
+        "initValue": "",
+        "rules": [
+          {
+            "pattern": "^$|^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$",
+            "message": "留空或填写精确 HTTPS Origin（如 https://nas.example.com）"
+          }
+        ],
+        "helpText": "如希望在飞牛 HTTPS 桌面内通过 iframe 打开，请填写飞牛桌面的精确 HTTPS Origin；留空则禁止任何外部页面嵌入。"
+      },
+      {
+        "type": "password",
+        "field": "wizard_admin_password",
+        "label": "管理员密码",
+        "rules": [
+          {
+            "required": true,
+            "message": "请输入管理员密码"
+          },
+          {
+            "pattern": "^[ -~]{12,72}$",
+            "message": "密码必须是 12–72 个 ASCII 可打印字符"
+          }
+        ],
+        "helpText": "不提供默认密码（默认管理员用户名为 admin）。为匹配 bcrypt 字节限制，仅接受 12–72 个 ASCII 可打印字符；仅保存哈希，不保存明文。"
+      },
+      {
+        "type": "text",
+        "field": "wizard_remote_listen",
+        "label": "远程配对移动 API 监听（可选）",
+        "initValue": "",
+        "rules": [
+          {
+            "pattern": "^$|^([0-9]{1,3}\\.){3}[0-9]{1,3}:[0-9]{4,5}$",
+            "message": "留空关闭，或填写指定网卡 IPv4:端口（如 100.64.0.10:18788，不允许 0.0.0.0 或 127.0.0.1）"
+          }
+        ],
+        "helpText": "仅供已配对移动客户端访问，默认留空关闭；如启用，请绑定 Tailscale / ZeroTier / EasyTier 等组网网卡单播 IPv4。"
+      }
+    ]
+  }
+]

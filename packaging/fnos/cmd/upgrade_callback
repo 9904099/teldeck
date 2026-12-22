@@ -1,0 +1,43 @@
+#!/bin/bash
+set -eu
+for required in "${TRIM_PKGVAR}/data" "${TRIM_PKGVAR}/runtime"; do
+  [ -d "${required}" ] || {
+    printf '%s\n' "升级后持久目录缺失：${required}" >> "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+    exit 1
+  }
+done
+umask 077
+for root in "${TRIM_PKGVAR}/data" "${TRIM_PKGVAR}/runtime"; do
+  find "${root}" -xdev -type d -exec chmod 700 {} +
+  find "${root}" -xdev -type f -exec chmod 600 {} +
+done
+public_certificate="${TRIM_PKGVAR}/data/tls/server.crt"
+if [ -f "${public_certificate}" ] && [ ! -L "${public_certificate}" ]; then
+  chmod 644 "${public_certificate}"
+fi
+
+# Preserve user-configured runtime/web.access and runtime/access.origin across
+# upgrades; backfill either file atomically if upgrading from an older layout.
+access_origin_file="${TRIM_PKGVAR}/runtime/access.origin"
+web_access="${TRIM_PKGVAR}/runtime/web.access"
+if [ ! -f "${web_access}" ] && [ -f "${access_origin_file}" ]; then
+  existing_origin=$(tr -d '\r\n' < "${access_origin_file}")
+  web_access_tmp="${TRIM_PKGVAR}/runtime/web.access.tmp.$$"
+  trap 'rm -f "${web_access_tmp}"' EXIT
+  printf '%s\n\n' "${existing_origin}" > "${web_access_tmp}"
+  chmod 600 "${web_access_tmp}"
+  mv -f "${web_access_tmp}" "${web_access}"
+  trap - EXIT
+elif [ -f "${web_access}" ] && [ ! -f "${access_origin_file}" ]; then
+  {
+    IFS= read -r existing_origin || existing_origin=""
+  } < "${web_access}"
+  existing_origin=${existing_origin%$'\r'}
+  origin_tmp="${TRIM_PKGVAR}/runtime/access.origin.tmp.$$"
+  trap 'rm -f "${origin_tmp}"' EXIT
+  printf '%s\n' "${existing_origin}" > "${origin_tmp}"
+  chmod 600 "${origin_tmp}"
+  mv -f "${origin_tmp}" "${access_origin_file}"
+  trap - EXIT
+fi
+exit 0

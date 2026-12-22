@@ -1,0 +1,581 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Teldeck</title>
+  <link rel="stylesheet" href="/app.css?v=2.0.0"><link rel="stylesheet" href="/conversation.css?v=2.0.0"><link rel="stylesheet" href="/library.css?v=2.0.0"><link rel="stylesheet" href="/devices.css?v=2.0.0">
+</head>
+<body>
+<div id="notice" role="status" aria-live="polite"></div>
+
+<div class="app xl-app">
+
+  <!-- ═══════ 顶栏（PC 迅雷桌面风） ═══════ -->
+  <header class="app-bar">
+    <div class="app-logo">
+      <span class="mark xl-mark">&#9889;</span>
+      <span>Teldeck<small>Telegram 高速媒体下载器</small></span>
+    </div>
+    <div class="gsearch">
+      <span class="ico">&#128269;</span>
+      <input id="global-search" placeholder="搜索会话、媒体文件、下载任务…" aria-label="全局搜索" autocomplete="off">
+      <kbd>Ctrl K</kbd>
+    </div>
+    <div class="app-actions">
+      <button id="topbar-new-download" class="btn sm xl-primary" type="button" title="从当前已选媒体新建下载任务">+ 新建下载</button>
+      <span class="conn" id="health"><i></i> 正在连接</span>
+      <span id="account-status" class="pill muted">未选择账号</span>
+      <button id="theme-toggle" class="icon-btn" type="button" title="切换深色 / 亮色主题"><span class="dot">&#9790;</span><span id="theme-label">深色</span></button>
+      <button id="logout" class="btn sm" type="button">退出应用</button>
+    </div>
+  </header>
+
+  <div class="app-body">
+
+    <!-- ═══════ 侧栏导航（PC 迅雷传输直达 + Telegram 资源） ═══════ -->
+    <nav class="nav">
+      <div class="nav-label">传输中心</div>
+      <button class="nav-item" type="button" data-go="downloads" data-dl-tab="queue"><span class="ico">&#11015;</span><span class="t">正在下载</span><span class="cnt xl-cnt-active" id="nav-cnt-downloads">0</span></button>
+      <button class="nav-item" type="button" data-go="downloads" data-dl-tab="completed"><span class="ico">&#10003;</span><span class="t">已完成</span><span class="cnt" id="nav-cnt-completed">0</span></button>
+      <div class="nav-label">资源浏览</div>
+      <button class="nav-item" type="button" data-go="conversation" aria-current="page"><span class="ico">&#128172;</span><span class="t">对话</span><span class="cnt" id="nav-cnt-chats">–</span></button>
+      <button class="nav-item" type="button" data-go="media"><span class="ico">&#128444;</span><span class="t">媒体检索</span><span class="cnt" id="nav-cnt-media">–</span></button>
+      <div class="nav-label">系统</div>
+      <button class="nav-item" type="button" data-go="devices"><span class="ico">&#128421;</span><span class="t">远程设备</span><span class="cnt" id="nav-cnt-devices">–</span></button>
+      <button class="nav-item" type="button" data-go="settings"><span class="ico">&#9881;</span><span class="t">设置</span></button>
+      <div class="nav-foot">
+        <div class="nav-user">
+          <div class="avatar a3" id="nav-avatar">TG</div>
+          <div class="txt"><div class="nm" id="nav-user-name">未登录</div><div class="sub" id="nav-user-sub">自托管媒体下载工作站</div></div>
+        </div>
+      </div>
+    </nav>
+
+    <!-- ═══════ 工作区 ═══════ -->
+    <main class="workspace" data-downloads-api="/api/downloads">
+
+      <!-- ─────── 视图 1 · 对话 ─────── -->
+      <section class="view active" id="view-conversation">
+        <div class="conv">
+
+          <aside class="conv-list">
+            <div class="list-head">
+              <div class="row">
+                <input class="input" id="chat-search" placeholder="搜索群组、频道、用户名" aria-label="搜索会话">
+                <button id="sync-chats" class="icon-btn" type="button" title="同步全部会话">&#10227;</button>
+              </div>
+              <div class="chips">
+                <button class="chip" type="button" data-chat-kind="" aria-pressed="true">全部</button>
+                <button class="chip" type="button" data-chat-kind="channel" aria-pressed="false">频道</button>
+                <button class="chip" type="button" data-chat-kind="group" aria-pressed="false">群组</button>
+                <button class="chip" type="button" data-chat-kind="user" aria-pressed="false">私聊</button>
+                <select id="chat-kind" class="select" aria-label="会话类型" hidden><option value="">全部类型</option><option value="channel">频道</option><option value="group">群组</option><option value="user">私聊</option></select>
+                <select id="chat-archive" class="select" aria-label="归档状态"><option value="">活动和归档</option><option value="false">活动</option><option value="true">归档</option></select>
+              </div>
+            </div>
+            <div class="chat-items" id="chat-list"><div class="empty">登录后同步会话</div></div>
+          </aside>
+
+          <section class="conv-main">
+            <div class="conv-head">
+              <button id="mobile-chat-back" class="icon-btn mobile-chat-back" type="button" title="返回会话列表" aria-label="返回会话列表">&#8592;</button>
+              <div class="avatar">T</div>
+              <div class="nm-wrap">
+                <div class="nm" id="selected-chat">请选择群组或频道</div>
+                <div class="sub">点媒体卡片右侧「下载」可单文件配置下载，勾选多个后点底部「批量下载」</div>
+              </div>
+              <div class="spacer"></div>
+              <span id="conversation-status" class="badge neutral">未连接</span>
+              <select id="topic-filter" class="select" disabled aria-label="话题筛选"><option value="">全部话题</option></select>
+              <div class="seg" id="conv-seg">
+                <button id="conversation-tab" type="button" aria-selected="true">对话</button>
+                <button id="media-tab" type="button" aria-selected="false">媒体检索</button>
+              </div>
+            </div>
+            <div id="conversation-view" class="conv-body">
+              <div id="conversation-timeline" class="conversation-timeline"><div class="empty">选择左侧会话后查看对话</div></div>
+              <div class="pager">
+                <button id="older-messages" class="btn sm" type="button">更早消息</button>
+                <span id="conversation-summary">0 条消息</span>
+                <button id="latest-messages" class="btn sm" type="button">最新消息</button>
+              </div>
+              <div id="selection-bar" class="selection-bar" role="region" aria-label="已选媒体" hidden>
+                <span class="sel-dot" aria-hidden="true"></span>
+                <span id="selection-bar-text">已选 0 个媒体</span>
+                <div class="spacer"></div>
+                <button id="selection-bar-clear" class="btn sm" type="button">清空选择</button>
+                <button id="selection-bar-queue" class="btn sm xl-primary" type="button">&#11015; 批量下载所选…</button>
+              </div>
+            </div>
+          </section>
+
+        </div>
+      </section>
+
+      <!-- ─────── 视图 2 · 媒体检索 ─────── -->
+      <section class="view" id="view-media">
+        <div class="sect-head">
+          <button id="media-back-conv" class="btn sm ghost media-chat-pill" type="button" title="返回当前会话对话视图">&#8592; <span id="media-chat-title">未选会话</span></button>
+          <h2>媒体检索</h2>
+          <span id="media-summary" class="badge neutral">0 个媒体</span>
+          <div class="spacer"></div>
+          <button id="select-visible" class="btn sm" type="button">选择当前页媒体</button>
+          <button id="select-matching" class="btn sm" type="button">选择全部匹配</button>
+          <button id="clear-matching" class="btn sm" type="button">清除匹配选择</button>
+          <button id="clear-all-selection" class="btn sm" type="button" hidden title="清空本会话所有页面与筛选条件下的历史勾选">清空本会话全部已选</button>
+          <button id="queue-selected" class="btn sm xl-primary" type="button">&#11015; 批量下载所选…</button>
+          <span id="queue-result" role="status" aria-live="polite"></span>
+        </div>
+        <div class="filters" id="media-filters">
+          <div class="media-search-bar">
+            <input id="media-search" class="input" placeholder="文件名或消息正文（模糊匹配）">
+            <button id="media-filter-toggle" class="btn sm mobile-filter-toggle" type="button" aria-expanded="false">筛选 &#9662;</button>
+          </div>
+          <select id="media-type" class="select"><option value="">全部媒体</option><option value="video">视频</option><option value="photo">图片</option><option value="document">文件</option><option value="audio">音频</option><option value="voice">语音</option><option value="round_video">圆形视频</option><option value="gif">GIF</option><option value="sticker">贴纸</option></select>
+          <select id="download-state" class="select"><option value="">全部状态</option><option value="false">未下载</option><option value="true">已下载</option></select>
+          <label class="size-filter" aria-label="最小大小"><input id="min-size" class="input" type="number" min="0" step="any" placeholder="最小大小"><select id="min-size-unit" class="select"><option value="1">B</option><option value="1024">K</option><option value="1048576" selected>M</option><option value="1073741824">G</option></select></label>
+          <label class="size-filter" aria-label="最大大小"><input id="max-size" class="input" type="number" min="0" step="any" placeholder="最大大小"><select id="max-size-unit" class="select"><option value="1">B</option><option value="1024">K</option><option value="1048576" selected>M</option><option value="1073741824">G</option></select></label>
+          <input id="date-from" class="input" type="date"><input id="date-to" class="input" type="date">
+          <button id="search-media" class="btn primary" type="button">搜索</button>
+        </div>
+        <div class="table-wrap" id="media-scroll">
+          <table id="media-table">
+            <thead><tr><th>选</th><th class="sortable" data-sort-key="name" aria-sort="none" tabindex="0" role="button"><span class="th-in">媒体<span class="arrow">&#9650;</span></span></th><th class="sortable" data-sort-key="type" aria-sort="none" tabindex="0" role="button"><span class="th-in">类型<span class="arrow">&#9650;</span></span></th><th>缩略图</th><th class="sortable num-col" data-sort-key="size" aria-sort="none" tabindex="0" role="button"><span class="th-in">大小<span class="arrow">&#9650;</span></span></th><th class="sortable" data-sort-key="date" aria-sort="descending" tabindex="0" role="button"><span class="th-in">日期<span class="arrow">&#9650;</span></span></th><th>消息</th><th>下载</th></tr></thead>
+            <tbody id="media-body"><tr><td colspan="8" class="empty">选择会话后检索媒体</td></tr></tbody>
+          </table>
+          <div id="media-lazy-bar" class="lazy-bar" hidden>
+            <span id="media-lazy-status">向下滚动自动加载更多…</span>
+            <button id="media-load-more" class="btn sm" type="button" hidden>加载更多</button>
+          </div>
+        </div>
+        <div class="pager xl-pager">
+          <button id="prev-page" class="btn sm" type="button">上一页</button>
+          <span id="page-label">第 1 / 1 页 · 共 0 项</span>
+          <button id="next-page" class="btn sm" type="button">下一页</button>
+          <select id="media-page-size" class="select sm xl-page-size" aria-label="每批加载数量">
+            <option value="30">每批 30 项</option>
+            <option value="50" selected>每批 50 项</option>
+            <option value="100">每批 100 项</option>
+          </select>
+          <div class="spacer"></div>
+          <button id="media-back-top" class="btn sm" type="button" hidden>&#8593; 回到顶部</button>
+        </div>
+        <div id="media-selection-bar" class="selection-bar media-selection-bar" role="region" aria-label="媒体检索已选操作条" hidden>
+          <span class="sel-dot" aria-hidden="true"></span>
+          <span id="media-selection-bar-text">已选 0 个媒体</span>
+          <div class="spacer"></div>
+          <button id="media-selection-clear" class="btn sm" type="button">清空</button>
+          <button id="media-selection-queue" class="btn sm xl-primary" type="button">&#11015; 批量下载…</button>
+        </div>
+      </section>
+
+      <!-- ─────── 视图 3 · 下载管理（PC 迅雷桌面工作台 + H5 轻快流式布局） ─────── -->
+      <section class="view" id="view-downloads">
+        <div class="xl-dl-header">
+          <div class="seg xl-seg" id="dl-seg">
+            <button id="download-queue-tab" type="button" aria-selected="true">下载队列</button>
+            <button id="download-completed-tab" type="button" aria-selected="false">完成队列</button>
+            <button id="download-files-tab" type="button" aria-selected="false" hidden>已下载文件</button>
+          </div>
+          <div class="xl-dir-strip" aria-label="默认下载目录">
+            <span class="path-chip xl-path-chip" id="download-directory-chip" role="button" tabindex="0" title="点击更改默认保存目录（新建任务时也可单独指定）">&#128193; <strong id="download-directory-summary">读取中…</strong></span>
+            <button id="change-download-directory" class="btn sm" type="button">更改目录</button>
+            <button id="choose-fnos-directory" class="btn sm" type="button">飞牛授权</button>
+          </div>
+          <div class="spacer"></div>
+          <button id="mobile-dl-filter-toggle" class="btn sm mobile-dl-filter-btn" type="button" aria-expanded="false">&#128269; 筛选</button>
+          <button id="refresh-downloads" class="btn sm" type="button" title="刷新下载列表">&#10227; <span class="refresh-txt">刷新</span></button>
+        </div>
+
+        <div class="dl-overview xl-overview" id="dl-overview" aria-label="下载概览">
+          <div class="ov speed"><span class="k">实时总速度</span><strong id="ov-speed">0 B/s</strong></div>
+          <div class="ov"><span class="k">正在下载</span><strong id="ov-running">0</strong></div>
+          <div class="ov"><span class="k">排队等待</span><strong id="ov-queued">0</strong></div>
+          <div class="ov"><span class="k">等待网络</span><strong id="ov-network">0</strong></div>
+          <div class="ov warn"><span class="k">失败 / 冲突</span><strong id="ov-failed">0</strong></div>
+          <div class="ov"><span class="k">剩余空间</span><strong id="ov-disk">—</strong></div>
+        </div>
+
+        <section id="download-queue-view" class="queue-wrap">
+          <div class="xl-command-bar">
+            <div class="xl-cmd-left">
+              <button id="xl-start-all" class="btn sm xl-primary" type="button" title="开始队列中所有已暂停或失败任务">&#9654; 全部开始</button>
+              <button id="xl-pause-all" class="btn sm" type="button" title="暂停所有正在下载或排队的任务">&#10074;&#10074; 全部暂停</button>
+              <button id="select-all-downloads" class="btn sm" type="button">全选</button>
+              <button id="invert-download-selection" class="btn sm" type="button">反选</button>
+              <button id="start-selected-downloads" class="btn sm primary" type="button" hidden>开始所选</button>
+              <button id="pause-selected-downloads" class="btn sm" type="button" hidden>暂停所选</button>
+              <button id="prioritize-selected-downloads" class="btn sm" type="button" hidden title="把所选任务移到队列最前面">&#11014; 优先置顶</button>
+              <button id="retry-failed-downloads" class="btn sm" type="button" hidden title="重新开始所有下载失败或已取消的任务">&#8635; 重试失败</button>
+              <button id="delete-selected-downloads" class="btn sm danger" type="button">删除所选任务</button>
+            </div>
+            <div class="xl-cmd-right">
+              <select id="dl-root-filter" class="select sm" aria-label="按根目录筛选"><option value="all">全部目录</option></select>
+              <select id="dl-sort" class="select sm" aria-label="排序方式">
+                <option value="default">默认排序</option>
+                <option value="speed">下载速度</option>
+                <option value="size">文件大小</option>
+                <option value="name">文件名</option>
+                <option value="newest">最新添加</option>
+              </select>
+              <input id="dl-search" class="input sm" placeholder="搜索任务名或目录…" aria-label="按文件名筛选任务" autocomplete="off">
+            </div>
+          </div>
+          <div class="queue-filter xl-subbar">
+            <div class="chips" id="dl-filter" role="group" aria-label="按状态筛选">
+              <button class="chip" type="button" data-dl-filter="all" aria-pressed="true">全部</button>
+              <button class="chip" type="button" data-dl-filter="active" aria-pressed="false">下载中 / 排队</button>
+              <button class="chip" type="button" data-dl-filter="paused" aria-pressed="false">已暂停</button>
+              <button class="chip" type="button" data-dl-filter="failed" aria-pressed="false">失败 / 冲突</button>
+            </div>
+            <div id="download-action-result" role="status" aria-live="polite"></div>
+            <div class="spacer"></div>
+            <span id="download-task-summary" class="muted">0 个任务</span>
+          </div>
+          <div id="download-list" class="queue xl-queue"><div class="empty">读取持久队列中…</div></div>
+          <div id="download-lazy-bar" class="lazy-bar" hidden>
+            <span id="download-lazy-status"></span>
+            <button id="download-load-more" class="btn sm" type="button">加载更多</button>
+            <button id="download-show-all" class="btn sm" type="button">显示全部</button>
+          </div>
+        </section>
+
+        <section id="download-files-view" class="queue-wrap hidden">
+          <div class="queue-ops">
+            <button id="select-all-files" class="btn sm" type="button">全选</button>
+            <button id="invert-file-selection" class="btn sm" type="button">反选</button>
+            <button id="delete-selected-files" class="btn sm danger" type="button">删除所选</button>
+            <div class="spacer"></div>
+            <span id="download-file-summary" class="muted">0 个文件</span>
+          </div>
+          <div id="download-file-list" class="queue"><div class="empty">读取已下载文件中…</div></div>
+        </section>
+      </section>
+
+      <!-- ─────── 视图 4 · 远程设备 ─────── -->
+      <section class="view" id="view-devices">
+        <div class="sect-head">
+          <h2>远程设备</h2>
+          <div class="spacer"></div>
+          <button id="create-device-pairing" class="btn sm primary" type="button">生成配对码</button>
+        </div>
+        <div id="device-pairing-code" class="pairing-code hidden"></div>
+        <div id="device-list" class="dev-grid"><div class="empty">暂无已配对终端</div></div>
+      </section>
+
+      <!-- ─────── 视图 5 · 设置 ─────── -->
+      <section class="view" id="view-settings">
+        <div class="sect-head"><h2>设置</h2><div class="spacer"></div><span class="badge neutral">Teldeck</span></div>
+        <div class="set-wrap">
+
+          <div class="set-card">
+            <h3>账号</h3>
+            <div class="body">
+              <div class="field">
+                <label>当前账号</label>
+                <div id="account-list" class="list"></div>
+              </div>
+              <div class="queue-ops">
+                <button id="show-account-form" class="btn sm primary" type="button">新增 Telegram 账号</button>
+                <button id="sync-chats-settings" class="btn sm" type="button" hidden>同步会话</button>
+              </div>
+
+              <form id="account-form" class="stack hidden" autocomplete="off">
+                <div class="field"><label>账号标识</label><input class="input" name="id" required pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}" placeholder="primary"></div>
+                <div class="field"><label>显示名称</label><input class="input" name="label" required placeholder="主账号"></div>
+                <div class="field"><label>Telegram API ID</label><input class="input" name="api_id" required inputmode="numeric"></div>
+                <div class="field"><label>Telegram API Hash</label><input class="input" name="api_hash" required type="password" autocomplete="new-password"></div>
+                <div class="note"><span class="g">!</span><span>凭据仅写入本地数据目录的 0600 文件，不写浏览器存储。</span></div>
+                <div class="queue-ops"><button class="btn sm primary" type="submit">保存并连接</button><button class="btn sm" type="button" id="cancel-account">取消</button></div>
+              </form>
+
+              <section id="qr-panel" class="qr hidden" aria-label="扫码登录">
+                <img id="qr-image" alt="Telegram 登录二维码">
+                <p id="qr-expiry"></p>
+                <button id="refresh-qr" class="btn sm" type="button">刷新二维码</button>
+                <details><summary>改用手机号登录</summary>
+                  <form id="phone-form" class="stack" autocomplete="off"><div class="field"><label>国际格式手机号</label><input class="input" name="phone" type="tel" required placeholder="+8613800000000" autocomplete="off"></div><button class="btn sm primary" type="submit">发送验证码</button></form>
+                </details>
+              </section>
+              <form id="code-form" class="stack hidden" autocomplete="off"><div class="field"><label>Telegram 验证码</label><input class="input" name="code" inputmode="numeric" required autocomplete="one-time-code"></div><button class="btn sm primary" type="submit">提交验证码</button></form>
+              <form id="password-form" class="stack hidden" autocomplete="off"><div class="field"><label>Telegram 两步验证密码</label><input class="input" name="password" type="password" required autocomplete="current-password"></div><button class="btn sm primary" type="submit">提交密码</button></form>
+            </div>
+          </div>
+
+          <div class="set-card">
+            <h3>应用代理</h3>
+            <div class="body">
+              <form id="proxy-form" class="proxy-row" autocomplete="off">
+                <input id="proxy-label" class="input" placeholder="代理名称（可选）" aria-label="代理名称" maxlength="80">
+                <input id="proxy-edit-url" class="input" placeholder="socks5://host:1080" aria-label="代理地址" type="text" required autocomplete="off" spellcheck="false">
+                <button class="btn sm primary" type="submit">添加代理</button>
+                <button id="proxy-edit-cancel" class="btn sm" type="button" hidden>取消编辑</button>
+              </form>
+              <p class="proxy-hint">可添加多个代理，添加不会改变当前连接。点击下方按钮连接或切换，所有账号使用同一应用出站代理；切换或断开会短暂影响所有账号当前连接，切换成功后被暂停的下载会自动继续。支持 socks5 / socks5h（远程解析域名）/ http / https，凭据仅保存在服务端本地 0600 应用代理文件。</p>
+              <p id="proxy-status" class="proxy-hint" role="status" aria-live="polite">应用代理状态读取中…</p>
+              <div id="proxy-direct" class="proxy-item proxy-direct">
+                <div class="proxy-details"><strong>直连（不使用代理）</strong><span class="meta" id="proxy-direct-meta">所有账号直接连接 Telegram</span></div>
+                <div class="proxy-ops">
+                  <button id="proxy-direct-test" class="btn sm" type="button">测速</button>
+                  <button id="proxy-direct-use" class="btn sm" type="button">使用直连</button>
+                </div>
+              </div>
+              <div id="proxy-list" class="proxy-list" aria-label="已保存代理" aria-live="polite"></div>
+            </div>
+          </div>
+
+          <div class="set-card">
+            <h3>下载性能</h3>
+            <div class="body">
+              <form id="download-settings-form" class="dl-settings" autocomplete="off">
+                <label class="field"><span>同时下载文件数</span>
+                  <select id="ds-concurrent" class="select"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option></select>
+                </label>
+                <label class="field"><span>单文件并发分块</span>
+                  <select id="ds-parallel" class="select"><option value="1">1（最保守）</option><option value="2">2</option><option value="4">4（推荐）</option><option value="6">6</option><option value="8">8</option></select>
+                </label>
+                <label class="field"><span>全局限速</span>
+                  <span class="speed-input"><input id="ds-speed" class="input" type="number" min="0" step="any" placeholder="留空或 0 为不限速"><select id="ds-speed-unit" class="select"><option value="1024">KB/s</option><option value="1048576" selected>MB/s</option></select></span>
+                </label>
+                <button class="btn sm primary" type="submit">保存并立即生效</button>
+              </form>
+              <div class="note"><span class="g">!</span><span>每个分块 512 KB，按文件所在 DC 建多连接池并行拉取，断点续传不受影响。同时下载数 × 分块数越大，越容易触发 Telegram FLOOD_WAIT 限流；建议总并发不超过 16。</span></div>
+              <p id="ds-status" class="proxy-hint" role="status" aria-live="polite"></p>
+            </div>
+          </div>
+
+          <div class="set-card">
+            <h3>界面</h3>
+            <div class="body">
+              <div class="field">
+                <label>主题</label>
+                <div class="seg" id="settings-theme">
+                  <button type="button" aria-selected="true" data-theme-set="dark">深色</button>
+                  <button type="button" aria-selected="false" data-theme-set="light">亮色</button>
+                </div>
+              </div>
+              <div class="muted hint-12">主题偏好保存在浏览器本地，切换后立即生效。</div>
+            </div>
+          </div>
+
+          <div class="set-card">
+            <h3>运行说明</h3>
+            <div class="body">
+              <div class="note"><span class="g">!</span><span>默认仅监听本机。提高并发会增加 FLOOD_WAIT 和账号风控风险；未完成数据保存在 <code>.part</code> 文件中。</span></div>
+            </div>
+          </div>
+
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <!-- ═══════ 底部常驻状态栏（PC 迅雷桌面风：波形 + 实时总速 + 快捷限速/并发 + 磁盘条） ═══════ -->
+  <footer class="xl-statusbar" aria-label="下载状态栏">
+    <button type="button" class="xl-sb-btn" id="xl-sb-dir" title="点击更改默认下载目录">&#128193; <span id="xl-sb-dir-text">默认目录</span></button>
+    <span class="xl-sb-sep" aria-hidden="true"></span>
+    <div class="xl-sb-speed-box" title="最近 30 秒实时下载速度曲线">
+      <svg id="xl-sparkline" class="xl-sparkline" viewBox="0 0 112 20" aria-hidden="true">
+        <polygon id="xl-spark-area" class="xl-spark-area" points="0,20 112,20"></polygon>
+        <polyline id="xl-spark-line" class="xl-spark-line" points="0,19 112,19"></polyline>
+      </svg>
+      <strong id="xl-sb-speed" class="xl-sb-speed">0 B/s</strong>
+      <span id="xl-sb-counts" class="xl-sb-counts">0 下载中 · 0 排队</span>
+    </div>
+    <div class="spacer"></div>
+    <div class="xl-throttle-wrap">
+      <button type="button" class="xl-sb-btn" id="xl-sb-throttle" aria-expanded="false" aria-controls="xl-throttle-pop" title="点击快捷调整限速与并发">&#9889; <span id="xl-sb-throttle-text">全速下载</span></button>
+      <div id="xl-throttle-pop" class="xl-throttle-pop hidden" role="dialog" aria-label="快捷限速与并发设置">
+        <div class="xl-pop-head"><strong>下载限速与并发</strong><button type="button" class="icon-btn" id="xl-throttle-close" title="关闭">&#10005;</button></div>
+        <div class="xl-presets" id="xl-speed-presets">
+          <button type="button" class="chip" data-speed-bps="0">不限速</button>
+          <button type="button" class="chip" data-speed-bps="5242880">5 MB/s</button>
+          <button type="button" class="chip" data-speed-bps="10485760">10 MB/s</button>
+          <button type="button" class="chip" data-speed-bps="20971520">20 MB/s</button>
+        </div>
+        <div class="xl-pop-grid">
+          <label><span>同时下载</span><select id="xl-pop-concurrent" class="select sm"><option value="1">1 个</option><option value="2">2 个</option><option value="3">3 个</option><option value="4">4 个</option><option value="6">6 个</option><option value="8">8 个</option></select></label>
+          <label><span>单文件线程</span><select id="xl-pop-parallel" class="select sm"><option value="1">1 块</option><option value="2">2 块</option><option value="4">4 块</option><option value="6">6 块</option><option value="8">8 块</option></select></label>
+          <label class="xl-pop-full"><span>自定义限速 (MB/s，0 为不限速)</span><input id="xl-pop-speed" class="input sm" type="number" min="0" step="any" placeholder="0"></label>
+        </div>
+        <div class="xl-pop-foot">
+          <button type="button" class="btn sm" id="xl-pop-more">更多设置</button>
+          <div class="spacer"></div>
+          <button type="button" class="btn sm xl-primary" id="xl-pop-apply">立即生效</button>
+        </div>
+      </div>
+    </div>
+    <span class="xl-sb-sep" aria-hidden="true"></span>
+    <div class="xl-sb-disk" id="xl-sb-disk" title="目标存储剩余空间">
+      <span class="xl-disk-meter"><i id="xl-sb-disk-bar"></i></span>
+      <span id="xl-sb-disk-text">—</span>
+    </div>
+  </footer>
+</div>
+
+<!-- ═══════ 弹层：PC 迅雷「新建下载任务」（支持单个下载 & 批量下载） ═══════ -->
+<dialog id="new-download-dialog" class="modal-dialog" aria-labelledby="nd-title">
+  <div class="modal xl-nd-modal">
+    <div class="modal-head xl-nd-head">
+      <span class="xl-nd-icon">&#9889;</span>
+      <h3 id="nd-title">新建下载任务</h3>
+      <span id="nd-badge" class="badge neutral">单个文件</span>
+      <div class="spacer"></div>
+      <button class="icon-btn" type="button" id="nd-close" title="关闭">&#10005;</button>
+    </div>
+    <div class="modal-body xl-nd-body">
+      <!-- 单个文件信息（可重命名） -->
+      <div id="nd-single-box" class="xl-nd-card">
+        <div class="xl-nd-single-row">
+          <span class="dl-ico" id="nd-single-ico"><b>FILE</b></span>
+          <div class="xl-nd-single-fields">
+            <label class="xl-nd-label" for="nd-filename">保存文件名</label>
+            <input id="nd-filename" class="input" autocomplete="off" spellcheck="false" placeholder="输入保存文件名">
+            <div class="xl-nd-meta" id="nd-single-meta">—</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 批量文件预览列表 -->
+      <div id="nd-batch-box" class="xl-nd-card hidden">
+        <div id="nd-scope-banner" class="xl-nd-scope-banner" hidden>
+          <div class="xl-nd-scope-top">
+            <span id="nd-scope-hint"></span>
+            <button type="button" class="btn sm" id="nd-clear-stale">清空其他历史勾选</button>
+          </div>
+          <div class="seg xl-nd-scope-seg" id="nd-scope-seg">
+            <button type="button" id="nd-scope-page" aria-selected="true">仅当前页已选</button>
+            <button type="button" id="nd-scope-all" aria-selected="false">本会话全部已选</button>
+          </div>
+        </div>
+        <div class="xl-nd-batch-head">
+          <strong id="nd-batch-summary">已选 0 个文件</strong>
+          <span class="muted" id="nd-batch-bytes">—</span>
+        </div>
+        <div id="nd-batch-list" class="xl-nd-batch-list"></div>
+      </div>
+
+      <!-- 保存位置配置 -->
+      <div class="xl-nd-section">
+        <div class="xl-nd-section-head">
+          <span class="xl-nd-label">保存到</span>
+          <span class="muted" id="nd-disk-hint"></span>
+        </div>
+        <div class="xl-nd-path-row">
+          <div class="xl-nd-path-box" id="nd-path-display" title="本次下载保存位置">读取中…</div>
+          <button type="button" class="btn sm" id="nd-browse-dir">&#128193; 更改目录…</button>
+        </div>
+        <div class="xl-nd-recent-wrap" id="nd-recent-wrap" hidden>
+          <span class="xl-nd-recent-label">常用目录：</span>
+          <div class="xl-nd-recent" id="nd-recent-dirs"></div>
+        </div>
+        <label class="xl-check"><input type="checkbox" id="nd-save-default"><span>同时设为默认下载目录</span></label>
+      </div>
+
+      <!-- 迅雷下载配置项 -->
+      <div class="xl-nd-section">
+        <span class="xl-nd-label">下载配置</span>
+        <div class="xl-nd-opts">
+          <label class="xl-check"><input type="checkbox" id="nd-start-now" checked><span>立即开始下载</span></label>
+          <label class="xl-check"><input type="checkbox" id="nd-prioritize"><span>优先下载（插队置顶）</span></label>
+          <label class="xl-check"><input type="checkbox" id="nd-flat"><span>直接存到所选目录（不按会话建子目录）</span></label>
+          <label class="xl-check" id="nd-clear-sel-wrap"><input type="checkbox" id="nd-clear-sel" checked><span>添加完成后清空当前勾选</span></label>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot xl-nd-foot">
+      <label class="xl-check"><input type="checkbox" id="nd-jump-downloads"><span>添加后跳转到「正在下载」</span></label>
+      <div class="spacer"></div>
+      <button class="btn" type="button" id="nd-cancel">取消</button>
+      <button class="btn xl-primary" type="button" id="nd-submit">&#11015; 立即下载</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- ═══════ 弹层：媒体预览 ═══════ -->
+<dialog id="media-preview" class="modal-dialog">
+  <div class="modal wide">
+    <div class="modal-head">
+      <h3 id="preview-title">媒体预览</h3>
+      <span class="badge neutral" id="preview-scope">当前对话全部缩略图</span>
+      <div class="spacer"></div>
+      <button class="icon-btn" type="button" id="close-preview" title="关闭">&#10005;</button>
+    </div>
+    <div class="modal-body"><div class="preview-stage" id="preview-content"></div></div>
+    <div class="modal-foot">
+      <button class="btn" type="button" id="preview-previous">← 上一个</button>
+      <button class="btn" type="button" id="preview-next">下一个 →</button>
+      <div class="spacer"></div>
+      <button class="btn primary" type="button" id="close-preview-foot">关闭</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- ═══════ 弹层：目录选择器 ═══════ -->
+<dialog id="directory-dialog" class="modal-dialog">
+  <div class="modal wide dir-modal">
+    <div class="modal-head">
+      <h3 id="directory-dialog-title">选择下载目录</h3>
+      <span id="directory-crumb" class="muted"></span>
+      <div class="spacer"></div>
+      <button class="icon-btn" type="button" id="directory-refresh" title="刷新当前目录">&#10227;</button>
+      <button class="icon-btn" type="button" id="close-directory-dialog" title="关闭">&#10005;</button>
+    </div>
+    <div class="modal-body dir-body">
+      <div class="dir-bar">
+        <button class="btn sm" type="button" id="directory-up" title="返回上一级目录">↑ 上一级</button>
+        <nav class="dir-breadcrumbs" id="directory-breadcrumbs" aria-label="当前路径导航"></nav>
+      </div>
+      <div class="dir-picker">
+        <div class="dir-col dir-col-roots">
+          <div class="t"><span>已授权根目录</span></div>
+          <div class="dir-items" id="directory-roots" role="tablist" aria-label="已授权下载目录"></div>
+          <div class="dir-col-foot">
+            <button class="btn sm" type="button" id="directory-authorize-fnos">+ 飞牛授权新目录</button>
+          </div>
+        </div>
+        <div class="dir-col dir-col-children">
+          <div class="t dir-children-head">
+            <span id="directory-count">子目录</span>
+            <input class="input dir-filter" id="directory-filter" placeholder="筛选当前目录…" aria-label="筛选当前目录" autocomplete="off">
+          </div>
+          <div class="dir-items" id="directory-children" role="listbox" aria-label="子目录"></div>
+          <div class="dir-new"><input class="input" id="new-directory-name" placeholder="在当前位置新建子目录名称" autocomplete="off"><button class="btn sm" type="button" id="create-directory-here">新建</button></div>
+        </div>
+      </div>
+      <div class="note dir-note"><span class="g">!</span><span>点击左侧根目录可先浏览内容，点击底部「使用此目录」后生效；按层级实时加载。</span></div>
+    </div>
+    <div class="modal-foot">
+      <span class="dir-target-preview" id="directory-target-preview"></span>
+      <div class="spacer"></div>
+      <button class="btn sm danger" type="button" id="delete-directory-here" title="仅可删除当前空目录">删除当前空目录</button>
+      <button class="btn sm" type="button" id="use-directory-root" hidden>使用根目录</button>
+      <button class="btn" type="button" id="cancel-directory-dialog">取消</button>
+      <button class="btn xl-primary" type="button" id="use-directory">使用此目录</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- ═══════ 弹层：确认操作（支持迅雷式删除勾选“同时删除本地文件”） ═══════ -->
+<dialog id="confirm-dialog" class="modal-dialog" aria-labelledby="confirm-title">
+  <div class="modal confirm">
+    <div class="modal-head"><h3 id="confirm-title">确认操作</h3></div>
+    <div class="modal-body">
+      <p id="confirm-message"></p>
+      <label id="confirm-check-wrap" class="xl-check confirm-check" hidden><input type="checkbox" id="confirm-check"><span id="confirm-check-label"></span></label>
+      <ul id="confirm-items" class="confirm-items"></ul>
+    </div>
+    <div class="modal-foot">
+      <div class="spacer"></div>
+      <button class="btn" type="button" id="confirm-cancel">取消</button>
+      <button class="btn danger" type="button" id="confirm-ok">确定</button>
+    </div>
+  </div>
+</dialog>
+
+<div id="xl-ctx-backdrop" class="xl-ctx-backdrop hidden" aria-hidden="true"></div>
+<div id="xl-ctx-menu" class="xl-ctx-menu hidden" role="menu" aria-label="任务右键菜单"></div>
+<script type="module" src="/fnos.js?v=2.0.0"></script><script src="/app.js?v=2.0.0"></script>
+</body>
+</html>
