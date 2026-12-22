@@ -70,6 +70,7 @@ public sealed class MainWindow : Window
     private TextBlock? _mediaSummaryText;
     private Image? _qrImageControl;
     private TextBlock? _qrHintLabel;
+    private CancellationTokenSource? _qrWatchCts;
 
     public MainWindow(DesktopSettings settings, LocalEngineHost localEngine)
     {
@@ -132,6 +133,7 @@ public sealed class MainWindow : Window
                 return;
             }
             _pollTimer.Stop();
+            _qrWatchCts?.Cancel();
             _tray?.Dispose();
             _client.Dispose();
         };
@@ -943,7 +945,8 @@ public sealed class MainWindow : Window
             foreach (var msg in page.Items)
             {
                 var stack = new StackPanel();
-                stack.Children.Add(Theme.MakeLabel($"#{msg.Id}  {msg.Sender}  ·  {msg.Date.ToLocalTime():yyyy-MM-dd HH:mm}", 11.5, Theme.TextMuted));
+                var sender = string.IsNullOrWhiteSpace(msg.SenderName) ? "" : $"  {msg.SenderName}";
+                stack.Children.Add(Theme.MakeLabel($"#{msg.Id}{sender}  ·  {msg.Date.ToLocalTime():yyyy-MM-dd HH:mm}", 11.5, Theme.TextMuted));
                 if (!string.IsNullOrWhiteSpace(msg.Text))
                 {
                     stack.Children.Add(new TextBlock
@@ -955,26 +958,20 @@ public sealed class MainWindow : Window
                         Margin = new Thickness(0, 4, 0, 4)
                     });
                 }
-                if (msg.HasMedia || !string.IsNullOrEmpty(msg.MediaName))
+                if (msg.Media != null)
                 {
                     var mediaBar = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
                     var dlBtn = Theme.MakeButton("⬇ 新建下载…", "primary", new Thickness(10, 4, 10, 4));
-                    var capturedMsg = msg;
+                    var capturedMedia = msg.Media;
+                    if (capturedMedia.MessageId <= 0) capturedMedia.MessageId = msg.Id;
+                    if (capturedMedia.ChatId == 0) capturedMedia.ChatId = chat.Id;
                     dlBtn.Click += async (_, _) =>
                     {
-                        var item = new MediaItem
-                        {
-                            ChatId = chat.Id,
-                            MessageId = capturedMsg.Id,
-                            FileName = string.IsNullOrEmpty(capturedMsg.MediaName) ? $"message-{capturedMsg.Id}.bin" : capturedMsg.MediaName,
-                            MediaType = capturedMsg.MediaType,
-                            Size = capturedMsg.MediaSize
-                        };
-                        await OpenNewDownloadModalAsync(chat.Id, new List<MediaItem> { item });
+                        await OpenNewDownloadModalAsync(chat.Id, new List<MediaItem> { capturedMedia });
                     };
                     DockPanel.SetDock(dlBtn, Dock.Right);
                     mediaBar.Children.Add(dlBtn);
-                    mediaBar.Children.Add(Theme.MakeLabel($"📎 {msg.MediaName}  ({Formatters.Bytes(msg.MediaSize)})", 12.5, Theme.AccentHover, bold: true));
+                    mediaBar.Children.Add(Theme.MakeLabel($"📎 {capturedMedia.DisplayName}  ({Formatters.Bytes(capturedMedia.Size)})", 12.5, Theme.AccentHover, bold: true));
                     stack.Children.Add(mediaBar);
                 }
                 _messageListPanel.Children.Add(Theme.MakeCard(stack, new Thickness(12, 9, 12, 9), new Thickness(0, 0, 0, 8)));
@@ -1470,22 +1467,28 @@ public sealed class MainWindow : Window
 
         // 3. Local Application Proxy Card
         var proxyStack = new StackPanel();
-        proxyStack.Children.Add(Theme.MakeLabel("本机应用级代理 (SOCKS5 / HTTP)", 15, Theme.TextPrimary, bold: true));
-        var addProxyRow = new DockPanel { Margin = new Thickness(0, 10, 0, 10) };
-        var addProxyBtn = Theme.MakeButton("+ 添加代理", "primary");
-        addProxyBtn.Margin = new Thickness(8, 0, 0, 0);
+        var proxyHead = new DockPanel();
+        var proxyRouteBadge = Theme.MakeLabel("当前路由：读取中…", 12.5, Theme.AccentHover, bold: true);
+        proxyRouteBadge.HorizontalAlignment = HorizontalAlignment.Right;
+        DockPanel.SetDock(proxyRouteBadge, Dock.Right);
+        proxyHead.Children.Add(proxyRouteBadge);
+        proxyHead.Children.Add(Theme.MakeLabel("本机应用级代理 (SOCKS5 / HTTP)", 15, Theme.TextPrimary, bold: true));
+        proxyStack.Children.Add(proxyHead);
+
+        var addProxyRow = new WrapPanel { Margin = new Thickness(0, 10, 0, 8) };
+        var proxyNameBox = Theme.MakeTextBox("例如 Clash / V2Ray", 140);
+        var proxyUrlBox = Theme.MakeTextBox("例如 socks5://192.168.1.100:7890 或 http://127.0.0.1:7890", 380);
+        var addProxyBtn = Theme.MakeButton("+ 添加并启用代理", "primary");
+        addProxyBtn.VerticalAlignment = VerticalAlignment.Bottom;
+        addProxyBtn.Margin = new Thickness(0, 0, 8, 8);
         var directBtn = Theme.MakeButton("切回直连模式");
-        directBtn.Margin = new Thickness(8, 0, 0, 0);
-        DockPanel.SetDock(directBtn, Dock.Right);
-        DockPanel.SetDock(addProxyBtn, Dock.Right);
-        var proxyNameBox = Theme.MakeTextBox("备注名称", 120);
-        proxyNameBox.Margin = new Thickness(0, 0, 8, 0);
-        DockPanel.SetDock(proxyNameBox, Dock.Left);
-        var proxyUrlBox = Theme.MakeTextBox("例如 socks5://127.0.0.1:1080 或 http://127.0.0.1:7890");
-        addProxyRow.Children.Add(directBtn);
+        directBtn.VerticalAlignment = VerticalAlignment.Bottom;
+        directBtn.Margin = new Thickness(0, 0, 0, 8);
+
+        addProxyRow.Children.Add(Theme.LabeledField("代理备注名称（可选）", proxyNameBox));
+        addProxyRow.Children.Add(Theme.LabeledField("代理地址（支持 socks5:// 或 http://）", proxyUrlBox));
         addProxyRow.Children.Add(addProxyBtn);
-        addProxyRow.Children.Add(proxyNameBox);
-        addProxyRow.Children.Add(proxyUrlBox);
+        addProxyRow.Children.Add(directBtn);
         proxyStack.Children.Add(addProxyRow);
 
         var proxyListPanel = new StackPanel();
@@ -1497,24 +1500,61 @@ public sealed class MainWindow : Window
             try
             {
                 var env = await _client.GetLocalProxiesAsync();
-                proxyListPanel.Children.Clear();
-                foreach (var px in env.Proxies)
+                proxyRouteBadge.Text = env.State switch
                 {
-                    var r = new DockPanel { Margin = new Thickness(0, 4, 0, 4) };
+                    "proxy" => "● 当前路由：已启用应用代理",
+                    "direct" => "○ 当前路由：直连模式（不使用代理）",
+                    _ => $"当前路由：{env.State}"
+                };
+                proxyRouteBadge.Foreground = env.State == "proxy" ? Theme.Success : Theme.TextSecondary;
+                proxyListPanel.Children.Clear();
+                foreach (var px in env.Items)
+                {
+                    var r = new DockPanel { Margin = new Thickness(0, 5, 0, 5) };
                     var btns = new StackPanel { Orientation = Orientation.Horizontal };
-                    var useBtn = Theme.MakeButton(px.Enabled ? "✓ 已启用" : "连接启用", px.Enabled ? "active-pill" : "primary", new Thickness(9, 4, 9, 4));
-                    var probeBtn = Theme.MakeButton("测速", padding: new Thickness(9, 4, 9, 4));
+                    var useBtn = Theme.MakeButton(px.Active ? "✓ 当前使用中" : "启用此代理", px.Active ? "active-pill" : "primary", new Thickness(10, 4, 10, 4));
+                    var probeBtn = Theme.MakeButton("⚡ 测速", padding: new Thickness(9, 4, 9, 4));
                     probeBtn.Margin = new Thickness(6, 0, 6, 0);
                     var delPxBtn = Theme.MakeButton("删除", "danger", new Thickness(9, 4, 9, 4));
                     var captured = px;
-                    useBtn.Click += async (_, _) => { await _client.ConnectLocalProxyAsync(captured.Id); await ReloadProxiesAsync(); };
-                    probeBtn.Click += async (_, _) => { await _client.ProbeLocalProxyAsync(captured.Id); await ReloadProxiesAsync(); };
-                    delPxBtn.Click += async (_, _) => { await _client.DeleteLocalProxyAsync(captured.Id); await ReloadProxiesAsync(); };
+                    useBtn.Click += async (_, _) =>
+                    {
+                        try
+                        {
+                            if (captured.Active) await _client.DisconnectLocalProxyItemAsync(captured.Id);
+                            else await _client.ConnectLocalProxyAsync(captured.Id);
+                            await ReloadProxiesAsync();
+                        }
+                        catch (Exception ex) { MessageBox.Show(this, ex.Message, "切换代理失败"); }
+                    };
+                    probeBtn.Click += async (_, _) =>
+                    {
+                        probeBtn.IsEnabled = false;
+                        probeBtn.Content = "测速中…";
+                        try
+                        {
+                            var probe = await _client.ProbeLocalProxyAsync(captured.Id);
+                            await ReloadProxiesAsync();
+                            if (!probe.Ok)
+                                MessageBox.Show(this, $"代理连接 Telegram 测速失败：{probe.Error}", "测速结果", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        }
+                        catch (Exception ex) { MessageBox.Show(this, ex.Message, "测速失败"); }
+                        finally { probeBtn.IsEnabled = true; probeBtn.Content = "⚡ 测速"; }
+                    };
+                    delPxBtn.Click += async (_, _) =>
+                    {
+                        try { await _client.DeleteLocalProxyAsync(captured.Id); await ReloadProxiesAsync(); }
+                        catch (Exception ex) { MessageBox.Show(this, ex.Message, "删除代理失败"); }
+                    };
                     btns.Children.Add(useBtn); btns.Children.Add(probeBtn); btns.Children.Add(delPxBtn);
                     DockPanel.SetDock(btns, Dock.Right);
                     r.Children.Add(btns);
-                    var lat = px.LatencyMs > 0 ? $" · {px.LatencyMs}ms" : "";
-                    r.Children.Add(Theme.MakeLabel($"{px.Label}  ({px.Address})  [{px.Status}{lat}]", 12.5, Theme.TextPrimary));
+
+                    var probeDesc = px.Probe == null
+                        ? ""
+                        : (px.Probe.Ok ? $"  ·  延迟 {px.Probe.LatencyMs} ms" : $"  ·  测速失败({px.Probe.Error})");
+                    var labelText = string.IsNullOrWhiteSpace(px.Label) ? "代理" : px.Label;
+                    r.Children.Add(Theme.MakeLabel($"🌐 {labelText}   {px.Address}   [{px.State}{probeDesc}]", 13, px.Active ? Theme.Success : Theme.TextPrimary, bold: px.Active));
                     proxyListPanel.Children.Add(r);
                 }
             }
@@ -1522,61 +1562,189 @@ public sealed class MainWindow : Window
         }
         addProxyBtn.Click += async (_, _) =>
         {
-            if (string.IsNullOrWhiteSpace(proxyUrlBox.Text)) return;
+            var rawUrl = proxyUrlBox.Text.Trim();
+            if (string.IsNullOrWhiteSpace(rawUrl))
+            {
+                MessageBox.Show(this, "请输入代理地址（例如 socks5://192.168.1.100:7890）。", "提示");
+                return;
+            }
+            addProxyBtn.IsEnabled = false;
             try
             {
-                await _client.AddLocalProxyAsync(proxyNameBox.Text.Trim(), proxyUrlBox.Text.Trim());
+                var created = await _client.AddLocalProxyAsync(proxyNameBox.Text.Trim(), rawUrl);
                 proxyUrlBox.Text = "";
+                if (!string.IsNullOrEmpty(created.Id))
+                {
+                    try { await _client.ConnectLocalProxyAsync(created.Id); } catch { }
+                }
                 await ReloadProxiesAsync();
             }
             catch (Exception ex) { MessageBox.Show(this, ex.Message, "添加代理失败"); }
+            finally { addProxyBtn.IsEnabled = true; }
         };
-        directBtn.Click += async (_, _) => { try { await _client.DisconnectLocalProxyToDirectAsync(); await ReloadProxiesAsync(); } catch { } };
+        directBtn.Click += async (_, _) =>
+        {
+            try { await _client.DisconnectLocalProxyToDirectAsync(); await ReloadProxiesAsync(); }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "切换直连失败"); }
+        };
         _ = ReloadProxiesAsync();
 
         // 4. Local Telegram Account Login Card (QR + Phone/Code/2FA)
         var accStack = new StackPanel();
         accStack.Children.Add(Theme.MakeLabel("本机 Telegram 账号管理（扫码或手机号登录）", 15, Theme.TextPrimary, bold: true));
-        var formWrap = new WrapPanel { Margin = new Thickness(0, 10, 0, 10) };
-        var idBox = Theme.MakeTextBox("账号ID (如 primary)", 110); idBox.Text = _localAccountId ?? "primary"; idBox.Margin = new Thickness(0, 0, 8, 6);
-        var labelBox = Theme.MakeTextBox("显示名称", 110); labelBox.Text = "主账号"; labelBox.Margin = new Thickness(0, 0, 8, 6);
-        var apiIdBox = Theme.MakeTextBox("Telegram API ID", 130); apiIdBox.Margin = new Thickness(0, 0, 8, 6);
-        var apiHashBox = Theme.MakePasswordBox(210); apiHashBox.Margin = new Thickness(0, 0, 8, 6);
-        var saveAccBtn = Theme.MakeButton("保存凭据并启动扫码", "primary"); saveAccBtn.Margin = new Thickness(0, 0, 8, 6);
-        var refreshQrBtn = Theme.MakeButton("刷新登录二维码"); refreshQrBtn.Margin = new Thickness(0, 0, 8, 6);
-        formWrap.Children.Add(idBox); formWrap.Children.Add(labelBox); formWrap.Children.Add(apiIdBox); formWrap.Children.Add(apiHashBox);
-        formWrap.Children.Add(saveAccBtn); formWrap.Children.Add(refreshQrBtn);
+        var formWrap = new WrapPanel { Margin = new Thickness(0, 10, 0, 6) };
+        var idBox = Theme.MakeTextBox("例如 primary", 115); idBox.Text = _localAccountId ?? "primary";
+        var labelBox = Theme.MakeTextBox("例如 主账号", 115); labelBox.Text = "主账号";
+        var apiIdBox = Theme.MakeTextBox("my.telegram.org 数字 ID", 150);
+        var apiHashBox = Theme.MakePasswordBox(230);
+        var saveAccBtn = Theme.MakeButton("保存凭据并启动扫码", "primary");
+        saveAccBtn.VerticalAlignment = VerticalAlignment.Bottom;
+        saveAccBtn.Margin = new Thickness(0, 0, 8, 8);
+        var refreshQrBtn = Theme.MakeButton("刷新登录二维码");
+        refreshQrBtn.VerticalAlignment = VerticalAlignment.Bottom;
+        refreshQrBtn.Margin = new Thickness(0, 0, 8, 8);
+
+        formWrap.Children.Add(Theme.LabeledField("账号标识", idBox));
+        formWrap.Children.Add(Theme.LabeledField("显示名称", labelBox));
+        formWrap.Children.Add(Theme.LabeledField("Telegram API ID (必填数字)", apiIdBox));
+        formWrap.Children.Add(Theme.LabeledField("Telegram API Hash (必填)", apiHashBox));
+        formWrap.Children.Add(saveAccBtn);
+        formWrap.Children.Add(refreshQrBtn);
         accStack.Children.Add(formWrap);
 
-        _qrHintLabel = Theme.MakeLabel("填写 my.telegram.org 的 API ID 与 API Hash 后即可扫码或用手机号登录。", 12.5, Theme.TextSecondary);
+        _qrHintLabel = Theme.MakeLabel("前往 https://my.telegram.org 申请 API ID 与 API Hash，填入上方后可扫码或用下方手机号登录。", 12.5, Theme.TextSecondary);
         accStack.Children.Add(_qrHintLabel);
-        _qrImageControl = new Image { Width = 200, Height = 200, Margin = new Thickness(0, 8, 0, 8), Visibility = Visibility.Collapsed };
+        _qrImageControl = new Image { Width = 210, Height = 210, Margin = new Thickness(0, 10, 0, 10), Visibility = Visibility.Collapsed, HorizontalAlignment = HorizontalAlignment.Left };
         accStack.Children.Add(_qrImageControl);
 
-        // Phone + Code + 2FA fallback row
-        var phoneWrap = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
-        var phoneBox = Theme.MakeTextBox("+8613800000000", 150); phoneBox.Margin = new Thickness(0, 0, 6, 6);
-        var sendCodeBtn = Theme.MakeButton("发送验证码"); sendCodeBtn.Margin = new Thickness(0, 0, 14, 6);
-        var smsBox = Theme.MakeTextBox("验证码", 100); smsBox.Margin = new Thickness(0, 0, 6, 6);
-        var subCodeBtn = Theme.MakeButton("提交验证码"); subCodeBtn.Margin = new Thickness(0, 0, 14, 6);
-        var pwd2faBox = Theme.MakePasswordBox(130); pwd2faBox.Margin = new Thickness(0, 0, 6, 6);
-        var sub2faBtn = Theme.MakeButton("提交两步密码"); sub2faBtn.Margin = new Thickness(0, 0, 0, 6);
-        phoneWrap.Children.Add(phoneBox); phoneWrap.Children.Add(sendCodeBtn);
-        phoneWrap.Children.Add(smsBox); phoneWrap.Children.Add(subCodeBtn);
-        phoneWrap.Children.Add(pwd2faBox); phoneWrap.Children.Add(sub2faBtn);
+        // Phone + Code + 2FA fallback row with explicit captions
+        var phoneWrap = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+        var phoneBox = Theme.MakeTextBox("例如 +8613800000000", 165);
+        var sendCodeBtn = Theme.MakeButton("发送验证码");
+        sendCodeBtn.VerticalAlignment = VerticalAlignment.Bottom;
+        sendCodeBtn.Margin = new Thickness(0, 0, 16, 8);
+
+        var smsBox = Theme.MakeTextBox("收到的验证码", 115);
+        var subCodeBtn = Theme.MakeButton("提交验证码");
+        subCodeBtn.VerticalAlignment = VerticalAlignment.Bottom;
+        subCodeBtn.Margin = new Thickness(0, 0, 16, 8);
+
+        var pwd2faBox = Theme.MakePasswordBox(150);
+        var sub2faBtn = Theme.MakeButton("提交两步验证密码", "primary");
+        sub2faBtn.VerticalAlignment = VerticalAlignment.Bottom;
+        sub2faBtn.Margin = new Thickness(0, 0, 0, 8);
+
+        phoneWrap.Children.Add(Theme.LabeledField("国际格式手机号 (+国家码)", phoneBox));
+        phoneWrap.Children.Add(sendCodeBtn);
+        phoneWrap.Children.Add(Theme.LabeledField("Telegram 验证码", smsBox));
+        phoneWrap.Children.Add(subCodeBtn);
+        phoneWrap.Children.Add(Theme.LabeledField("两步验证密码 (2FA，如已开启)", pwd2faBox));
+        phoneWrap.Children.Add(sub2faBtn);
         accStack.Children.Add(phoneWrap);
 
         async Task StartQrFlowAsync(string accId)
         {
+            _qrWatchCts?.Cancel();
+            _qrWatchCts = new CancellationTokenSource();
+            var ct = _qrWatchCts.Token;
+
             _localAccountId = accId;
+            if (_qrHintLabel != null)
+            {
+                _qrHintLabel.Text = "正在连接 Telegram 生成登录二维码（如使用代理可能需要 1–5 秒）…";
+                _qrHintLabel.Foreground = Theme.AccentHover;
+            }
             await _client.StartLocalQrAsync(accId);
-            await Task.Delay(700);
-            var png = await _client.GetLocalQrPngAsync(accId);
-            using var ms = new MemoryStream(png);
-            var bmp = new BitmapImage();
-            bmp.BeginInit(); bmp.CacheOption = BitmapCacheOption.OnLoad; bmp.StreamSource = ms; bmp.EndInit(); bmp.Freeze();
-            if (_qrImageControl != null) { _qrImageControl.Source = bmp; _qrImageControl.Visibility = Visibility.Visible; }
-            if (_qrHintLabel != null) _qrHintLabel.Text = "请打开手机 Telegram → 设置 → 设备 → 扫描上方二维码完成登录。";
+
+            // Poll until qr_url is ready or already authorized / error
+            string lastQrUrl = "";
+            for (int attempt = 0; attempt < 24 && !ct.IsCancellationRequested; attempt++)
+            {
+                await Task.Delay(500, ct);
+                var st = await _client.GetLocalAccountStatusAsync(accId);
+                if (st.Status == "authorized")
+                {
+                    if (_qrImageControl != null) _qrImageControl.Visibility = Visibility.Collapsed;
+                    if (_qrHintLabel != null) { _qrHintLabel.Text = $"✓ 已登录成功：{st.DisplayName}"; _qrHintLabel.Foreground = Theme.Success; }
+                    await BootstrapCurrentNodeAsync();
+                    return;
+                }
+                if (!string.IsNullOrEmpty(st.Error) && string.IsNullOrEmpty(st.QrUrl))
+                {
+                    if (_qrHintLabel != null) { _qrHintLabel.Text = $"连接 Telegram 失败：{st.Error}（请检查上方代理是否启用并可连通）"; _qrHintLabel.Foreground = Theme.Danger; }
+                    return;
+                }
+                if (!string.IsNullOrEmpty(st.QrUrl))
+                {
+                    lastQrUrl = st.QrUrl;
+                    break;
+                }
+            }
+
+            if (string.IsNullOrEmpty(lastQrUrl))
+            {
+                if (_qrHintLabel != null) { _qrHintLabel.Text = "二维码生成超时，请检查代理连通性后再点击「刷新登录二维码」。"; _qrHintLabel.Foreground = Theme.Warning; }
+                return;
+            }
+
+            async Task RenderQrPngAsync()
+            {
+                var png = await _client.GetLocalQrPngAsync(accId);
+                using var ms = new MemoryStream(png);
+                var bmp = new BitmapImage();
+                bmp.BeginInit(); bmp.CacheOption = BitmapCacheOption.OnLoad; bmp.StreamSource = ms; bmp.EndInit(); bmp.Freeze();
+                if (_qrImageControl != null) { _qrImageControl.Source = bmp; _qrImageControl.Visibility = Visibility.Visible; }
+                if (_qrHintLabel != null)
+                {
+                    _qrHintLabel.Text = "请打开手机 Telegram → 设置 → 设备 → 扫描上方二维码（扫码后会自动刷新状态）。";
+                    _qrHintLabel.Foreground = Theme.AccentHover;
+                }
+            }
+            await RenderQrPngAsync();
+
+            // Background watcher: auto-refresh rotated QR tokens & detect scan / 2FA / authorized!
+            _ = Task.Run(async () =>
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    try
+                    {
+                        await Task.Delay(1500, ct);
+                        var st = await _client.GetLocalAccountStatusAsync(accId);
+                        if (st.Status == "authorized")
+                        {
+                            try { await _client.SyncChatsAsync(accId); } catch { }
+                            await Dispatcher.InvokeAsync(async () =>
+                            {
+                                if (_qrImageControl != null) _qrImageControl.Visibility = Visibility.Collapsed;
+                                if (_qrHintLabel != null) { _qrHintLabel.Text = $"✓ 登录成功（{st.DisplayName}），已自动同步会话列表！"; _qrHintLabel.Foreground = Theme.Success; }
+                                await BootstrapCurrentNodeAsync();
+                            });
+                            break;
+                        }
+                        if (st.Status == "awaiting_password")
+                        {
+                            await Dispatcher.InvokeAsync(() =>
+                            {
+                                if (_qrImageControl != null) _qrImageControl.Visibility = Visibility.Collapsed;
+                                if (_qrHintLabel != null)
+                                {
+                                    _qrHintLabel.Text = "🔐 扫码成功！该账号开启了两步验证 (2FA)，请在下方输入「两步验证密码」并点击提交。";
+                                    _qrHintLabel.Foreground = Theme.Warning;
+                                }
+                                pwd2faBox.Focus();
+                            });
+                            break;
+                        }
+                        if (!string.IsNullOrEmpty(st.QrUrl) && st.QrUrl != lastQrUrl)
+                        {
+                            lastQrUrl = st.QrUrl;
+                            await Dispatcher.InvokeAsync(RenderQrPngAsync);
+                        }
+                    }
+                    catch { break; }
+                }
+            }, ct);
         }
 
         saveAccBtn.Click += async (_, _) =>

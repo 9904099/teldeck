@@ -106,8 +106,8 @@ public final class TeldeckClient {
             JSONObject ds = o.optJSONObject("download_settings");
             if (ds != null) {
                 snap.maxConcurrent = ds.optInt("max_concurrent", 2);
-                snap.parallel = ds.optInt("parallel", 4);
-                snap.globalSpeedLimit = ds.optLong("global_speed_limit", 0L);
+                snap.parallel = ds.optInt("parallel_chunks", ds.optInt("parallel", 4));
+                snap.globalSpeedLimit = ds.optLong("speed_limit", ds.optLong("global_speed_limit", 0L));
             }
             return snap;
         }
@@ -130,8 +130,8 @@ public final class TeldeckClient {
         try {
             JSONObject ds = new JSONObject(request("GET", "/api/settings/download", null));
             snap.maxConcurrent = ds.optInt("max_concurrent", 2);
-            snap.parallel = ds.optInt("parallel", 4);
-            snap.globalSpeedLimit = ds.optLong("global_speed_limit", 0L);
+            snap.parallel = ds.optInt("parallel_chunks", ds.optInt("parallel", 4));
+            snap.globalSpeedLimit = ds.optLong("speed_limit", ds.optLong("global_speed_limit", 0L));
         } catch (Exception ignored) {}
         if (localAccountId != null && !localAccountId.isEmpty()) {
             try {
@@ -247,13 +247,16 @@ public final class TeldeckClient {
             Models.MessageItem m = new Models.MessageItem();
             m.id = o.optLong("id", 0L);
             m.chatId = o.optLong("chat_id", chatId);
-            m.sender = o.optString("sender", "");
+            m.sender = o.optString("sender_name", o.optString("sender", ""));
             m.text = o.optString("text", "");
             m.date = o.optString("date", "");
-            m.hasMedia = o.optBoolean("has_media", false);
-            m.mediaName = o.optString("media_name", "");
-            m.mediaType = o.optString("media_type", "");
-            m.mediaSize = o.optLong("media_size", 0L);
+            JSONObject media = o.optJSONObject("media");
+            if (media != null) {
+                m.hasMedia = true;
+                m.mediaName = media.optString("file_name", "message-" + m.id + ".bin");
+                m.mediaType = media.optString("media_type", "");
+                m.mediaSize = media.optLong("size", 0L);
+            }
             out.add(m);
         }
         return out;
@@ -393,8 +396,8 @@ public final class TeldeckClient {
     public void saveDownloadSettings(int maxConcurrent, int parallel, long speedLimitBps) throws Exception {
         JSONObject req = new JSONObject();
         req.put("max_concurrent", maxConcurrent);
-        req.put("parallel", parallel);
-        req.put("global_speed_limit", speedLimitBps);
+        req.put("parallel_chunks", parallel);
+        req.put("speed_limit", speedLimitBps);
         request("PUT", profile.isLocal() ? "/api/settings/download" : "/api/remote/settings/download", req.toString());
     }
 
@@ -418,10 +421,21 @@ public final class TeldeckClient {
     }
 
     public Bitmap startAndFetchLocalQr(String id) throws Exception {
-        request("POST", "/api/accounts/" + enc(id) + "/qr", "{}");
-        Thread.sleep(700);
-        byte[] bytes = requestBytes("/api/accounts/" + enc(id) + "/qr.png");
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+        request("POST", "/api/accounts/" + enc(id) + "/qr", null);
+        for (int i = 0; i < 20; i++) {
+            Thread.sleep(500);
+            JSONObject st = new JSONObject(request("GET", "/api/accounts/" + enc(id) + "/status", null));
+            String err = st.optString("error", "");
+            String qrUrl = st.optString("qr_url", "");
+            if (!qrUrl.isEmpty()) {
+                byte[] bytes = requestBytes("/api/accounts/" + enc(id) + "/qr.png");
+                return BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+            }
+            if (!err.isEmpty()) {
+                throw new Exception(err);
+            }
+        }
+        throw new Exception("获取登录二维码超时，请检查代理连通性");
     }
 
     public void startLocalPhone(String id, String phone) throws Exception {
@@ -445,7 +459,7 @@ public final class TeldeckClient {
 
     public List<Models.ProxyItem> getLocalProxies() throws Exception {
         JSONObject o = new JSONObject(request("GET", "/api/proxies", null));
-        JSONArray arr = o.optJSONArray("proxies");
+        JSONArray arr = o.optJSONArray("items");
         List<Models.ProxyItem> out = new ArrayList<>();
         if (arr == null) return out;
         for (int i = 0; i < arr.length(); i++) {
@@ -454,29 +468,33 @@ public final class TeldeckClient {
             it.id = p.optString("id", "");
             it.label = p.optString("label", "");
             it.address = p.optString("address", "");
-            it.status = p.optString("status", "");
-            it.enabled = p.optBoolean("enabled", false);
-            it.latencyMs = p.optLong("latency_ms", 0L);
+            it.status = p.optString("state", "");
+            it.enabled = p.optBoolean("active", false);
+            JSONObject probe = p.optJSONObject("probe");
+            if (probe != null) it.latencyMs = probe.optLong("latency_ms", 0L);
             out.add(it);
         }
         return out;
     }
 
-    public void addLocalProxy(String label, String url) throws Exception {
+    public Models.ProxyItem addLocalProxy(String label, String proxyUrl) throws Exception {
         JSONObject req = new JSONObject();
         req.put("label", label);
-        req.put("url", url);
-        request("POST", "/api/proxies", req.toString());
+        req.put("proxy_url", proxyUrl);
+        JSONObject p = new JSONObject(request("POST", "/api/proxies", req.toString()));
+        Models.ProxyItem it = new Models.ProxyItem();
+        it.id = p.optString("id", "");
+        it.label = p.optString("label", "");
+        it.address = p.optString("address", "");
+        return it;
     }
 
     public void connectLocalProxy(String id) throws Exception {
-        JSONObject req = new JSONObject();
-        req.put("proxy_id", id);
-        request("POST", "/api/proxies/connect", req.toString());
+        request("POST", "/api/proxies/" + enc(id) + "/connect", null);
     }
 
     public void disconnectLocalProxy() throws Exception {
-        request("POST", "/api/proxies/disconnect", "{}");
+        request("POST", "/api/proxies/direct", null);
     }
 
     private static String enc(String s) {

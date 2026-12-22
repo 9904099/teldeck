@@ -88,7 +88,7 @@ public sealed class AccountPublic
 {
     [JsonPropertyName("id")] public string Id { get; set; } = "";
     [JsonPropertyName("label")] public string Label { get; set; } = "";
-    [JsonPropertyName("api_id")] public int ApiId { get; set; }
+    [JsonPropertyName("api_configured")] public bool ApiConfigured { get; set; }
 }
 
 public sealed class AccountState
@@ -99,7 +99,7 @@ public sealed class AccountState
     [JsonPropertyName("username")] public string Username { get; set; } = "";
     [JsonPropertyName("user_id")] public long UserId { get; set; }
     [JsonPropertyName("qr_url")] public string QrUrl { get; set; } = "";
-    [JsonPropertyName("last_error")] public string LastError { get; set; } = "";
+    [JsonPropertyName("error")] public string Error { get; set; } = "";
 }
 
 public sealed class ChatItem
@@ -109,7 +109,6 @@ public sealed class ChatItem
     [JsonPropertyName("title")] public string Title { get; set; } = "";
     [JsonPropertyName("username")] public string Username { get; set; } = "";
     [JsonPropertyName("archived")] public bool Archived { get; set; }
-    [JsonPropertyName("media_count")] public int MediaCount { get; set; }
 
     public string DisplayTitle => string.IsNullOrWhiteSpace(Title) ? $"会话 #{Id}" : Title;
     public string KindLabel => Kind switch { "channel" => "频道", "group" => "群组", "user" => "私聊", _ => "会话" };
@@ -119,13 +118,10 @@ public sealed class MessageItem
 {
     [JsonPropertyName("id")] public long Id { get; set; }
     [JsonPropertyName("chat_id")] public long ChatId { get; set; }
-    [JsonPropertyName("sender")] public string Sender { get; set; } = "";
+    [JsonPropertyName("sender_name")] public string SenderName { get; set; } = "";
     [JsonPropertyName("text")] public string Text { get; set; } = "";
     [JsonPropertyName("date")] public DateTime Date { get; set; }
-    [JsonPropertyName("has_media")] public bool HasMedia { get; set; }
-    [JsonPropertyName("media_name")] public string MediaName { get; set; } = "";
-    [JsonPropertyName("media_type")] public string MediaType { get; set; } = "";
-    [JsonPropertyName("media_size")] public long MediaSize { get; set; }
+    [JsonPropertyName("media")] public MediaItem? Media { get; set; }
 }
 
 public sealed class MessagePage
@@ -145,7 +141,6 @@ public sealed class MediaItem
     [JsonPropertyName("size")] public long Size { get; set; }
     [JsonPropertyName("date")] public DateTime Date { get; set; }
     [JsonPropertyName("downloaded")] public bool Downloaded { get; set; }
-    [JsonIgnore] public bool IsChecked { get; set; }
 
     public string DisplayName => string.IsNullOrWhiteSpace(FileName) ? $"message-{MessageId}.bin" : FileName;
 }
@@ -171,7 +166,6 @@ public sealed class DownloadTaskItem
     [JsonPropertyName("eta_seconds")] public long EtaSeconds { get; set; }
     [JsonPropertyName("last_error")] public string LastError { get; set; } = "";
     [JsonPropertyName("updated_at")] public DateTime UpdatedAt { get; set; }
-    [JsonIgnore] public bool IsSelected { get; set; }
 
     public double ProgressRatio => ExpectedSize > 0 ? Math.Clamp((double)DownloadedBytes / ExpectedSize, 0.0, 1.0) : (Status == "completed" ? 1.0 : 0.0);
 }
@@ -210,29 +204,40 @@ public sealed class DirectoryChildrenResponse
     [JsonPropertyName("items")] public List<DirectoryEntryItem> Items { get; set; } = new();
 }
 
+// Matches Go scheduler.Settings JSON tags: max_concurrent, parallel_chunks, speed_limit
 public sealed class DownloadTuningSettings
 {
     [JsonPropertyName("max_concurrent")] public int MaxConcurrent { get; set; } = 2;
-    [JsonPropertyName("parallel")] public int Parallel { get; set; } = 4;
-    [JsonPropertyName("global_speed_limit")] public long GlobalSpeedLimit { get; set; } = 0;
+    [JsonPropertyName("parallel_chunks")] public int Parallel { get; set; } = 4;
+    [JsonPropertyName("speed_limit")] public long GlobalSpeedLimit { get; set; } = 0;
 }
 
+public sealed class ProxyProbeInfo
+{
+    [JsonPropertyName("ok")] public bool Ok { get; set; }
+    [JsonPropertyName("latency_ms")] public long LatencyMs { get; set; }
+    [JsonPropertyName("error")] public string Error { get; set; } = "";
+    [JsonPropertyName("checked_at")] public string CheckedAt { get; set; } = "";
+}
+
+// Matches Go tgclient.ProxyView & ApplicationProxyView
 public sealed class ProxyViewItem
 {
     [JsonPropertyName("id")] public string Id { get; set; } = "";
     [JsonPropertyName("label")] public string Label { get; set; } = "";
     [JsonPropertyName("address")] public string Address { get; set; } = "";
-    [JsonPropertyName("scheme")] public string Scheme { get; set; } = "";
-    [JsonPropertyName("status")] public string Status { get; set; } = "";
-    [JsonPropertyName("enabled")] public bool Enabled { get; set; }
-    [JsonPropertyName("latency_ms")] public long LatencyMs { get; set; }
-    [JsonPropertyName("last_error")] public string LastError { get; set; } = "";
+    [JsonPropertyName("active")] public bool Active { get; set; }
+    [JsonPropertyName("state")] public string State { get; set; } = "";
+    [JsonPropertyName("checked_at")] public string CheckedAt { get; set; } = "";
+    [JsonPropertyName("probe")] public ProxyProbeInfo? Probe { get; set; }
 }
 
 public sealed class ProxyListEnvelope
 {
-    [JsonPropertyName("proxies")] public List<ProxyViewItem> Proxies { get; set; } = new();
-    [JsonPropertyName("direct")] public bool Direct { get; set; }
+    [JsonPropertyName("items")] public List<ProxyViewItem> Items { get; set; } = new();
+    [JsonPropertyName("state")] public string State { get; set; } = "direct";
+    [JsonPropertyName("active_proxy_id")] public string ActiveProxyId { get; set; } = "";
+    [JsonPropertyName("direct_probe")] public ProxyProbeInfo? DirectProbe { get; set; }
 }
 
 public sealed class PairingResponse

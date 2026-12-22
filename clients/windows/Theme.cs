@@ -205,4 +205,20 @@ public static class Theme
             VerticalAlignment = VerticalAlignment.Center
         };
     }
+
+    public static StackPanel LabeledField(string caption, FrameworkElement input, Thickness? margin = null)
+    {
+        var sp = new StackPanel { Margin = margin ?? new Thickness(0, 0, 10, 8) };
+        sp.Children.Add(new TextBlock
+        {
+            Text = caption,
+            FontFamily = UiFont,
+            FontSize = 11.5,
+            Foreground = TextSecondary,
+            Margin = new Thickness(1, 0, 0, 4)
+        });
+        input.Margin = new Thickness(0);
+        sp.Children.Add(input);
+        return sp;
+    }
 }

@@ -1203,10 +1203,11 @@ public final class MainActivity extends Activity {
             if (u.isEmpty()) return;
             ioPool.execute(() -> {
                 try {
-                    client.addLocalProxy("手机代理", u);
-                    List<Models.ProxyItem> list = client.getLocalProxies();
-                    if (!list.isEmpty()) client.connectLocalProxy(list.get(list.size() - 1).id);
-                    uiHandler.post(() -> toast("本机代理已启用"));
+                    Models.ProxyItem created = client.addLocalProxy("手机代理", u);
+                    if (created.id != null && !created.id.isEmpty()) {
+                        client.connectLocalProxy(created.id);
+                    }
+                    uiHandler.post(() -> toast("本机代理已保存并启用"));
                 } catch (Exception e) { uiHandler.post(() -> toast("代理设置失败: " + e.getMessage())); }
             });
         });

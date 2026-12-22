@@ -305,10 +305,16 @@ public sealed class TeldeckApiClient : IDisposable
         await DeleteAsync($"api/accounts/{Uri.EscapeDataString(id)}/session");
 
     public Task<ProxyListEnvelope> GetLocalProxiesAsync() => GetAsync<ProxyListEnvelope>("api/proxies");
-    public Task AddLocalProxyAsync(string label, string url) => PostJsonAsync("api/proxies", new { label, url });
-    public Task ConnectLocalProxyAsync(string proxyId) => PostJsonAsync("api/proxies/connect", new { proxy_id = proxyId });
-    public Task DisconnectLocalProxyToDirectAsync() => PostJsonAsync("api/proxies/disconnect", new { });
-    public Task ProbeLocalProxyAsync(string proxyId) => PostJsonAsync($"api/proxies/{Uri.EscapeDataString(proxyId)}/probe", new { });
+    public Task<ProxyViewItem> AddLocalProxyAsync(string label, string proxyUrl) =>
+        PostJsonAsync<ProxyViewItem>("api/proxies", new { label, proxy_url = proxyUrl });
+    public Task<ProxyListEnvelope> ConnectLocalProxyAsync(string proxyId) =>
+        PostEmptyAsync<ProxyListEnvelope>($"api/proxies/{Uri.EscapeDataString(proxyId)}/connect");
+    public Task<ProxyListEnvelope> DisconnectLocalProxyItemAsync(string proxyId) =>
+        PostEmptyAsync<ProxyListEnvelope>($"api/proxies/{Uri.EscapeDataString(proxyId)}/disconnect");
+    public Task<ProxyListEnvelope> DisconnectLocalProxyToDirectAsync() =>
+        PostEmptyAsync<ProxyListEnvelope>("api/proxies/direct");
+    public Task<ProxyProbeInfo> ProbeLocalProxyAsync(string proxyId) =>
+        PostEmptyAsync<ProxyProbeInfo>($"api/proxies/{Uri.EscapeDataString(proxyId)}/test");
     public Task DeleteLocalProxyAsync(string proxyId) => DeleteAsync($"api/proxies/{Uri.EscapeDataString(proxyId)}");
 
     public Task<PairingResponse> CreateLocalPairingCodeAsync(string accountId) =>
@@ -325,6 +331,15 @@ public sealed class TeldeckApiClient : IDisposable
         var body = await res.Content.ReadAsStringAsync();
         if (!res.IsSuccessStatusCode)
             throw new InvalidOperationException(ExtractError(body, $"请求失败 ({(int)res.StatusCode})"));
+        return JsonSerializer.Deserialize<T>(body, JsonOpts) ?? throw new InvalidOperationException("返回数据为空");
+    }
+
+    private async Task<T> PostEmptyAsync<T>(string path)
+    {
+        using var res = await _http.PostAsync(path, content: null);
+        var body = await res.Content.ReadAsStringAsync();
+        if (!res.IsSuccessStatusCode)
+            throw new InvalidOperationException(ExtractError(body, $"操作失败 ({(int)res.StatusCode})"));
         return JsonSerializer.Deserialize<T>(body, JsonOpts) ?? throw new InvalidOperationException("返回数据为空");
     }
 
