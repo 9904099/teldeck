@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/9904099/teldeck/internal/account"
@@ -220,17 +221,21 @@ func (s *Service) persistProxy(cfg proxySettings) error {
 		return fmt.Errorf("cannot replace proxy settings")
 	}
 	// Rename succeeded: keep memory coherent even if the directory fsync fails.
+	// On Windows, FlushFileBuffers (d.Sync) on a directory handle always fails
+	// with ERROR_ACCESS_DENIED; file contents were already flushed via f.Sync().
 	s.proxy = cfg
-	d, err := os.Open(dir)
-	if err != nil {
-		s.proxyErr = fmt.Errorf("cannot sync proxy directory")
-		return s.proxyErr
-	}
-	err = d.Sync()
-	closeErr = d.Close()
-	if err != nil || closeErr != nil {
-		s.proxyErr = fmt.Errorf("cannot sync proxy directory")
-		return s.proxyErr
+	if runtime.GOOS != "windows" {
+		d, err := os.Open(dir)
+		if err != nil {
+			s.proxyErr = fmt.Errorf("cannot sync proxy directory")
+			return s.proxyErr
+		}
+		err = d.Sync()
+		closeErr = d.Close()
+		if err != nil || closeErr != nil {
+			s.proxyErr = fmt.Errorf("cannot sync proxy directory")
+			return s.proxyErr
+		}
 	}
 	return nil
 }

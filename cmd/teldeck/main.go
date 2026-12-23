@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -258,7 +259,7 @@ func loadPasswordHash(path string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read authentication password hash: %w", err)
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || info.Size() > 512 {
+	if !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) || info.Size() > 512 {
 		return nil, fmt.Errorf("authentication password hash must be a regular 0600 file no larger than 512 bytes")
 	}
 	value, err := os.ReadFile(path)
@@ -273,14 +274,14 @@ func validateTLSFiles(certPath, keyPath string) error {
 	if err != nil {
 		return fmt.Errorf("read TLS certificate: %w", err)
 	}
-	if !certInfo.Mode().IsRegular() || certInfo.Mode().Perm()&0o022 != 0 {
+	if !certInfo.Mode().IsRegular() || (runtime.GOOS != "windows" && certInfo.Mode().Perm()&0o022 != 0) {
 		return fmt.Errorf("TLS certificate must be a regular file not writable by group or others")
 	}
 	keyInfo, err := os.Stat(keyPath)
 	if err != nil {
 		return fmt.Errorf("read TLS private key: %w", err)
 	}
-	if !keyInfo.Mode().IsRegular() || keyInfo.Mode().Perm() != 0o600 {
+	if !keyInfo.Mode().IsRegular() || (runtime.GOOS != "windows" && keyInfo.Mode().Perm() != 0o600) {
 		return fmt.Errorf("TLS private key must be a regular 0600 file")
 	}
 	return nil

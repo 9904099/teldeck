@@ -1502,11 +1502,12 @@ public sealed class MainWindow : Window
                 var env = await _client.GetLocalProxiesAsync();
                 proxyRouteBadge.Text = env.State switch
                 {
-                    "proxy" => "● 当前路由：已启用应用代理",
+                    "enabled" or "proxy" => "● 当前路由：已启用应用代理",
                     "direct" => "○ 当前路由：直连模式（不使用代理）",
+                    "disconnected" => "⚠ 当前路由：代理已断开",
                     _ => $"当前路由：{env.State}"
                 };
-                proxyRouteBadge.Foreground = env.State == "proxy" ? Theme.Success : Theme.TextSecondary;
+                proxyRouteBadge.Foreground = (env.State == "enabled" || env.State == "proxy") ? Theme.Success : Theme.TextSecondary;
                 proxyListPanel.Children.Clear();
                 foreach (var px in env.Items)
                 {
