@@ -1,5 +1,5 @@
 appname                    = teldeck
-version                    = 2.1.3
+version                    = 2.1.4
 display_name               = Teldeck
 desc                       = 自托管 Telegram 高速媒体下载器：支持跨 DC 并行分片高速下载、PC 迅雷桌面风与手机 H5 双端自适应界面、按层级懒加载目录选择与应用级代理。数据与会话仅保存在本机。
 source                     = thirdparty
@@ -15,4 +15,4 @@ ctl_stop                   = true
 service_port               = 18787
 checkport                  = true
 disable_authorization_path = false
-changelog                  = Teldeck 2.1.3 免申请凭据多端互联版：内置默认客户端 API 参数支持开箱一键扫码/手机号登录（自定义 API ID/Hash 改为可选高级设置）；支持与 Windows 原生桌面端、Android 原生移动端一键配对与全功能直控。
+changelog                  = Teldeck 2.1.4 飞牛启动自愈与免申请凭据多端互联版：修复原位升级启动目录与权限自愈，内置默认客户端 API 参数支持开箱一键扫码/手机号登录；支持与 Windows 原生桌面端、Android 原生移动端一键配对与全功能直控。

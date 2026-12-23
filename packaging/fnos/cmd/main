@@ -23,7 +23,7 @@ resolve_download_dir() {
     if [ -d "${path}" ] && [ ! -L "${path}" ]; then
       canonical=$(readlink -f "${path}" 2>/dev/null) || continue
       case "${canonical}" in
-        /vol[0-9]/@appshare/teldeck/downloads|/vol[0-9][0-9]/@appshare/teldeck/downloads)
+        /vol[0-9]/@appshare/teldeck/downloads|/vol[0-9][0-9]/@appshare/teldeck/downloads|/vol[0-9]/@appshare/TelegramDownloader/downloads|/vol[0-9][0-9]/@appshare/TelegramDownloader/downloads)
           printf '%s\n' "${canonical}"
           IFS=${old_ifs}
           return 0
@@ -32,12 +32,10 @@ resolve_download_dir() {
     fi
   done
   IFS=${old_ifs}
-  if [ -z "${paths}" ]; then
-    package_root=$(readlink -f "${TRIM_PKGVAR}" 2>/dev/null) || return 1
-    if [ -n "${package_root}" ] && [ ! -L "${TRIM_PKGVAR}" ]; then
-      printf '%s\n' "${package_root}/downloads"
-      return 0
-    fi
+  package_root=$(readlink -f "${TRIM_PKGVAR}" 2>/dev/null) || return 1
+  if [ -n "${package_root}" ] && [ ! -L "${TRIM_PKGVAR}" ]; then
+    printf '%s\n' "${package_root}/downloads"
+    return 0
   fi
   return 1
 }
@@ -96,7 +94,26 @@ start_process() {
     return 1
   fi
   rm -f "${PID_FILE}"
+  if [ ! -x "${BIN}" ] && [ -x "${TRIM_APPDEST}/server/telegram-downloader" ]; then
+    BIN="${TRIM_APPDEST}/server/telegram-downloader"
+  elif [ ! -x "${BIN}" ] && [ -x "${TRIM_APPDEST}/server/teldeck" ]; then
+    BIN="${TRIM_APPDEST}/server/teldeck"
+  fi
   [ -x "${BIN}" ] || { log_msg "binary missing: ${BIN}"; return 1; }
+  if [ -d "${DATA_DIR}" ] && [ -d "${RUNTIME_DIR}" ]; then
+    find "${DATA_DIR}" "${RUNTIME_DIR}" -xdev -type d -exec chmod 700 {} + 2>/dev/null || true
+    find "${DATA_DIR}" "${RUNTIME_DIR}" -xdev -type f -exec chmod 600 {} + 2>/dev/null || true
+    if [ -f "${DATA_DIR}/tls/server.crt" ] && [ ! -L "${DATA_DIR}/tls/server.crt" ]; then
+      chmod 644 "${DATA_DIR}/tls/server.crt" 2>/dev/null || true
+    fi
+    [ -r "${RUNTIME_DIR}/app.port" ] || printf '18787\n' > "${RUNTIME_DIR}/app.port"
+    [ -r "${RUNTIME_DIR}/remote.listen" ] || : > "${RUNTIME_DIR}/remote.listen"
+    if [ ! -r "${RUNTIME_DIR}/web.access" ] && [ -r "${RUNTIME_DIR}/access.origin" ]; then
+      existing_origin=$(tr -d '\r\n' < "${RUNTIME_DIR}/access.origin")
+      printf '%s\n\n' "${existing_origin}" > "${RUNTIME_DIR}/web.access"
+      chmod 600 "${RUNTIME_DIR}/web.access" 2>/dev/null || true
+    fi
+  fi
   for required in app.port web.access remote.listen; do
     [ -r "${RUNTIME_DIR}/${required}" ] || { log_msg "runtime setting missing: ${required}"; return 1; }
   done

@@ -2,6 +2,11 @@
 
 All notable changes to **Teldeck** are documented in this file.
 
+## [2.1.4] - 2026-12-23
+
+### Fixed
+- 强化飞牛 fnOS 原位升级启动脚本自愈能力（自动校准 `0600`/`0700` 凭据权限、双二进制名回退、非空 `TRIM_DATA_SHARE_PATHS` 下的安全回退下载目录以及共享目录 ACL `EPERM` 容错），消除原位覆盖升级后的启动失败风险。
+
 ## [2.1.3] - 2026-12-23
 
 ### Added

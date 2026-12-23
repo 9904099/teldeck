@@ -50,7 +50,7 @@ func main() {
 	if err := ensureDir(cfg.DataDir, 0o700); err != nil {
 		log.Fatal(err)
 	}
-	if err := ensureDir(cfg.DownloadDir, 0o750); err != nil {
+	if err := ensureDownloadDir(cfg.DownloadDir, 0o750); err != nil {
 		log.Fatal(err)
 	}
 	store, err := queue.Open(filepath.Join(cfg.DataDir, "state.sqlite3"))
@@ -234,6 +234,16 @@ func ensureDir(path string, mode os.FileMode) error {
 		return err
 	}
 	return os.Chmod(path, mode)
+}
+
+func ensureDownloadDir(path string, mode os.FileMode) error {
+	if err := os.MkdirAll(path, mode); err != nil {
+		return err
+	}
+	if err := os.Chmod(path, mode); err != nil && !errors.Is(err, os.ErrPermission) {
+		return err
+	}
+	return nil
 }
 
 func hashPassword(input io.Reader, output io.Writer) error {
