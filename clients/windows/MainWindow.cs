@@ -1590,36 +1590,57 @@ public sealed class MainWindow : Window
         };
         _ = ReloadProxiesAsync();
 
-        // 4. Local Telegram Account Login Card (QR + Phone/Code/2FA)
+        // 4. Local Telegram Account Login Card (Zero-Config Built-In API + Optional Custom Override)
         var accStack = new StackPanel();
-        accStack.Children.Add(Theme.MakeLabel("本机 Telegram 账号管理（扫码或手机号登录）", 15, Theme.TextPrimary, bold: true));
-        var formWrap = new WrapPanel { Margin = new Thickness(0, 10, 0, 6) };
-        var idBox = Theme.MakeTextBox("例如 primary", 115); idBox.Text = _localAccountId ?? "primary";
-        var labelBox = Theme.MakeTextBox("例如 主账号", 115); labelBox.Text = "主账号";
-        var apiIdBox = Theme.MakeTextBox("my.telegram.org 数字 ID", 150);
-        var apiHashBox = Theme.MakePasswordBox(230);
-        var saveAccBtn = Theme.MakeButton("保存凭据并启动扫码", "primary");
-        saveAccBtn.VerticalAlignment = VerticalAlignment.Bottom;
-        saveAccBtn.Margin = new Thickness(0, 0, 8, 8);
-        var refreshQrBtn = Theme.MakeButton("刷新登录二维码");
-        refreshQrBtn.VerticalAlignment = VerticalAlignment.Bottom;
-        refreshQrBtn.Margin = new Thickness(0, 0, 8, 8);
+        var accHead = new DockPanel();
+        var accStatusBadge = Theme.MakeLabel("○ 未登录（内置客户端凭据已就绪）", 12.5, Theme.TextSecondary, bold: true);
+        accStatusBadge.HorizontalAlignment = HorizontalAlignment.Right;
+        DockPanel.SetDock(accStatusBadge, Dock.Right);
+        accHead.Children.Add(accStatusBadge);
+        accHead.Children.Add(Theme.MakeLabel("本机 Telegram 账号登录（免申请凭据 · 一键扫码或手机号登录）", 15, Theme.TextPrimary, bold: true));
+        accStack.Children.Add(accHead);
 
-        formWrap.Children.Add(Theme.LabeledField("账号标识", idBox));
-        formWrap.Children.Add(Theme.LabeledField("显示名称", labelBox));
-        formWrap.Children.Add(Theme.LabeledField("Telegram API ID (必填数字)", apiIdBox));
-        formWrap.Children.Add(Theme.LabeledField("Telegram API Hash (必填)", apiHashBox));
-        formWrap.Children.Add(saveAccBtn);
-        formWrap.Children.Add(refreshQrBtn);
-        accStack.Children.Add(formWrap);
+        var idBox = Theme.MakeTextBox("默认 primary", 120); idBox.Text = _localAccountId ?? "primary";
+        var labelBox = Theme.MakeTextBox("默认 主账号", 120); labelBox.Text = "主账号";
+        var apiIdBox = Theme.MakeTextBox("留空自动使用内置凭据", 160);
+        var apiHashBox = Theme.MakePasswordBox(240);
 
-        _qrHintLabel = Theme.MakeLabel("前往 https://my.telegram.org 申请 API ID 与 API Hash，填入上方后可扫码或用下方手机号登录。", 12.5, Theme.TextSecondary);
+        string ActiveAccId() => string.IsNullOrWhiteSpace(idBox.Text) ? (_localAccountId ?? "primary") : idBox.Text.Trim();
+
+        // Primary 1-Click QR Login Bar
+        var quickQrRow = new WrapPanel { Margin = new Thickness(0, 12, 0, 6) };
+        var oneClickQrBtn = Theme.MakeButton("📱 一键生成二维码扫码登录（推荐）", "primary", new Thickness(16, 8, 16, 8));
+        oneClickQrBtn.Margin = new Thickness(0, 0, 10, 6);
+        var refreshQrBtn = Theme.MakeButton("🔄 刷新二维码", padding: new Thickness(12, 8, 12, 8));
+        refreshQrBtn.Margin = new Thickness(0, 0, 10, 6);
+        var logoutAccBtn = Theme.MakeButton("退出当前账号", "danger", new Thickness(12, 8, 12, 8));
+        logoutAccBtn.Margin = new Thickness(0, 0, 10, 6);
+        logoutAccBtn.Visibility = Visibility.Collapsed;
+
+        quickQrRow.Children.Add(oneClickQrBtn);
+        quickQrRow.Children.Add(refreshQrBtn);
+        quickQrRow.Children.Add(logoutAccBtn);
+        accStack.Children.Add(quickQrRow);
+
+        _qrHintLabel = Theme.MakeLabel("无需去网站申请 API ID / Hash！直接点击上方「📱 一键生成二维码扫码登录」，或在下方输入手机号验证码即可登录。", 12.5, Theme.TextSecondary);
         accStack.Children.Add(_qrHintLabel);
-        _qrImageControl = new Image { Width = 210, Height = 210, Margin = new Thickness(0, 10, 0, 10), Visibility = Visibility.Collapsed, HorizontalAlignment = HorizontalAlignment.Left };
-        accStack.Children.Add(_qrImageControl);
 
-        // Phone + Code + 2FA fallback row with explicit captions
-        var phoneWrap = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+        _qrImageControl = new Image { Width = 216, Height = 216, Stretch = Stretch.Uniform };
+        RenderOptions.SetBitmapScalingMode(_qrImageControl, BitmapScalingMode.NearestNeighbor);
+        var qrFrame = new Border
+        {
+            Background = Brushes.White,
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(10),
+            Margin = new Thickness(0, 10, 0, 10),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Visibility = Visibility.Collapsed,
+            Child = _qrImageControl
+        };
+        accStack.Children.Add(qrFrame);
+
+        // Phone + Code + 2FA fallback row (works out-of-the-box with built-in credentials too)
+        var phoneWrap = new WrapPanel { Margin = new Thickness(0, 8, 0, 4) };
         var phoneBox = Theme.MakeTextBox("例如 +8613800000000", 165);
         var sendCodeBtn = Theme.MakeButton("发送验证码");
         sendCodeBtn.VerticalAlignment = VerticalAlignment.Bottom;
@@ -1643,6 +1664,69 @@ public sealed class MainWindow : Window
         phoneWrap.Children.Add(sub2faBtn);
         accStack.Children.Add(phoneWrap);
 
+        // Collapsible Optional Custom API Credentials / Multi-Account Section
+        var toggleAdvBtn = Theme.MakeButton("▸ 高级选项：自定义 API ID / API Hash 或多账号标识（可选，默认无需填写）", "ghost", new Thickness(8, 5, 8, 5));
+        toggleAdvBtn.HorizontalAlignment = HorizontalAlignment.Left;
+        toggleAdvBtn.Margin = new Thickness(0, 6, 0, 0);
+        accStack.Children.Add(toggleAdvBtn);
+
+        var advPanel = new Border
+        {
+            Background = Theme.BgInput,
+            BorderBrush = Theme.BorderSubtle,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(12, 10, 12, 6),
+            Margin = new Thickness(0, 6, 0, 0),
+            Visibility = Visibility.Collapsed
+        };
+        var advStack = new StackPanel();
+        advStack.Children.Add(Theme.MakeLabel("仅在您希望使用自己在 my.telegram.org 申请的专属 API 凭据、或切换多账号标识时填写；留空保存将恢复使用内置默认凭据。", 12, Theme.TextMuted));
+        var formWrap = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+        var saveAccBtn = Theme.MakeButton("保存高级设置并扫码", "primary");
+        saveAccBtn.VerticalAlignment = VerticalAlignment.Bottom;
+        saveAccBtn.Margin = new Thickness(0, 0, 8, 8);
+
+        formWrap.Children.Add(Theme.LabeledField("账号标识", idBox));
+        formWrap.Children.Add(Theme.LabeledField("显示名称", labelBox));
+        formWrap.Children.Add(Theme.LabeledField("自定义 API ID (可选)", apiIdBox));
+        formWrap.Children.Add(Theme.LabeledField("自定义 API Hash (可选)", apiHashBox));
+        formWrap.Children.Add(saveAccBtn);
+        advStack.Children.Add(formWrap);
+        advPanel.Child = advStack;
+        accStack.Children.Add(advPanel);
+
+        toggleAdvBtn.Click += (_, _) =>
+        {
+            bool open = advPanel.Visibility != Visibility.Visible;
+            advPanel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            toggleAdvBtn.Content = (open ? "▾ " : "▸ ") + "高级选项：自定义 API ID / API Hash 或多账号标识（可选，默认无需填写）";
+        };
+
+        async Task RefreshAccountCardStateAsync()
+        {
+            try
+            {
+                var st = await _client.GetLocalAccountStatusAsync(ActiveAccId());
+                if (st.Status == "authorized")
+                {
+                    var who = string.IsNullOrWhiteSpace(st.DisplayName) ? st.AccountId : st.DisplayName;
+                    if (!string.IsNullOrWhiteSpace(st.Username)) who += $" (@{st.Username})";
+                    accStatusBadge.Text = $"● 已登录：{who}";
+                    accStatusBadge.Foreground = Theme.Success;
+                    logoutAccBtn.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    accStatusBadge.Text = "○ 未登录（内置客户端凭据已就绪）";
+                    accStatusBadge.Foreground = Theme.TextSecondary;
+                    logoutAccBtn.Visibility = Visibility.Collapsed;
+                }
+            }
+            catch { }
+        }
+        _ = RefreshAccountCardStateAsync();
+
         async Task StartQrFlowAsync(string accId)
         {
             _qrWatchCts?.Cancel();
@@ -1650,23 +1734,37 @@ public sealed class MainWindow : Window
             var ct = _qrWatchCts.Token;
 
             _localAccountId = accId;
+            qrFrame.Visibility = Visibility.Collapsed;
             if (_qrHintLabel != null)
             {
                 _qrHintLabel.Text = "正在连接 Telegram 生成登录二维码（如使用代理可能需要 1–5 秒）…";
                 _qrHintLabel.Foreground = Theme.AccentHover;
             }
-            await _client.StartLocalQrAsync(accId);
+            try
+            {
+                await _client.StartLocalQrAsync(accId);
+            }
+            catch (Exception ex)
+            {
+                if (_qrHintLabel != null)
+                {
+                    _qrHintLabel.Text = $"连接 Telegram 失败：{ex.Message}（请检查上方代理是否已启用并可测速连通）";
+                    _qrHintLabel.Foreground = Theme.Danger;
+                }
+                throw;
+            }
 
             // Poll until qr_url is ready or already authorized / error
             string lastQrUrl = "";
-            for (int attempt = 0; attempt < 24 && !ct.IsCancellationRequested; attempt++)
+            for (int attempt = 0; attempt < 28 && !ct.IsCancellationRequested; attempt++)
             {
                 await Task.Delay(500, ct);
                 var st = await _client.GetLocalAccountStatusAsync(accId);
                 if (st.Status == "authorized")
                 {
-                    if (_qrImageControl != null) _qrImageControl.Visibility = Visibility.Collapsed;
+                    qrFrame.Visibility = Visibility.Collapsed;
                     if (_qrHintLabel != null) { _qrHintLabel.Text = $"✓ 已登录成功：{st.DisplayName}"; _qrHintLabel.Foreground = Theme.Success; }
+                    await RefreshAccountCardStateAsync();
                     await BootstrapCurrentNodeAsync();
                     return;
                 }
@@ -1684,7 +1782,7 @@ public sealed class MainWindow : Window
 
             if (string.IsNullOrEmpty(lastQrUrl))
             {
-                if (_qrHintLabel != null) { _qrHintLabel.Text = "二维码生成超时，请检查代理连通性后再点击「刷新登录二维码」。"; _qrHintLabel.Foreground = Theme.Warning; }
+                if (_qrHintLabel != null) { _qrHintLabel.Text = "二维码生成超时，请先点击上方代理右侧「⚡ 测速」确认代理可连通 Telegram，再点击「刷新二维码」。"; _qrHintLabel.Foreground = Theme.Warning; }
                 return;
             }
 
@@ -1694,10 +1792,11 @@ public sealed class MainWindow : Window
                 using var ms = new MemoryStream(png);
                 var bmp = new BitmapImage();
                 bmp.BeginInit(); bmp.CacheOption = BitmapCacheOption.OnLoad; bmp.StreamSource = ms; bmp.EndInit(); bmp.Freeze();
-                if (_qrImageControl != null) { _qrImageControl.Source = bmp; _qrImageControl.Visibility = Visibility.Visible; }
+                if (_qrImageControl != null) _qrImageControl.Source = bmp;
+                qrFrame.Visibility = Visibility.Visible;
                 if (_qrHintLabel != null)
                 {
-                    _qrHintLabel.Text = "请打开手机 Telegram → 设置 → 设备 → 扫描上方二维码（扫码后会自动刷新状态）。";
+                    _qrHintLabel.Text = "请打开手机 Telegram → 设置 (Settings) → 设备 (Devices) → 扫描二维码（扫码后会自动登录并同步会话）。";
                     _qrHintLabel.Foreground = Theme.AccentHover;
                 }
             }
@@ -1717,17 +1816,18 @@ public sealed class MainWindow : Window
                             try { await _client.SyncChatsAsync(accId); } catch { }
                             await Dispatcher.InvokeAsync(async () =>
                             {
-                                if (_qrImageControl != null) _qrImageControl.Visibility = Visibility.Collapsed;
+                                qrFrame.Visibility = Visibility.Collapsed;
                                 if (_qrHintLabel != null) { _qrHintLabel.Text = $"✓ 登录成功（{st.DisplayName}），已自动同步会话列表！"; _qrHintLabel.Foreground = Theme.Success; }
+                                await RefreshAccountCardStateAsync();
                                 await BootstrapCurrentNodeAsync();
                             });
                             break;
                         }
-                        if (st.Status == "awaiting_password")
+                        if (st.Status is "password_required" or "awaiting_password")
                         {
                             await Dispatcher.InvokeAsync(() =>
                             {
-                                if (_qrImageControl != null) _qrImageControl.Visibility = Visibility.Collapsed;
+                                qrFrame.Visibility = Visibility.Collapsed;
                                 if (_qrHintLabel != null)
                                 {
                                     _qrHintLabel.Text = "🔐 扫码成功！该账号开启了两步验证 (2FA)，请在下方输入「两步验证密码」并点击提交。";
@@ -1748,56 +1848,140 @@ public sealed class MainWindow : Window
             }, ct);
         }
 
-        saveAccBtn.Click += async (_, _) =>
+        oneClickQrBtn.Click += async (_, _) =>
         {
-            if (!int.TryParse(apiIdBox.Text.Trim(), out int aid) || string.IsNullOrWhiteSpace(apiHashBox.Password))
-            {
-                MessageBox.Show(this, "请填写有效的数字 API ID 与 API Hash。", "提示");
-                return;
-            }
-            try
-            {
-                var id = string.IsNullOrWhiteSpace(idBox.Text) ? "primary" : idBox.Text.Trim();
-                await _client.SaveLocalAccountAsync(id, labelBox.Text.Trim(), aid, apiHashBox.Password.Trim());
-                await StartQrFlowAsync(id);
-            }
-            catch (Exception ex) { MessageBox.Show(this, ex.Message, "保存账号失败"); }
+            oneClickQrBtn.IsEnabled = false;
+            try { await StartQrFlowAsync(ActiveAccId()); }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "启动扫码失败"); }
+            finally { oneClickQrBtn.IsEnabled = true; }
         };
         refreshQrBtn.Click += async (_, _) =>
         {
-            try { await StartQrFlowAsync(string.IsNullOrWhiteSpace(idBox.Text) ? (_localAccountId ?? "primary") : idBox.Text.Trim()); }
-            catch (Exception ex) { MessageBox.Show(this, ex.Message, "获取二维码失败"); }
+            refreshQrBtn.IsEnabled = false;
+            try { await StartQrFlowAsync(ActiveAccId()); }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "刷新二维码失败"); }
+            finally { refreshQrBtn.IsEnabled = true; }
+        };
+        logoutAccBtn.Click += async (_, _) =>
+        {
+            var id = ActiveAccId();
+            if (MessageBox.Show(this, $"确定退出本机账号 [{id}] 的登录会话吗？", "退出登录", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                return;
+            try
+            {
+                _qrWatchCts?.Cancel();
+                await _client.LogoutLocalAccountAsync(id);
+                qrFrame.Visibility = Visibility.Collapsed;
+                if (_qrHintLabel != null) { _qrHintLabel.Text = "已退出登录。可随时重新扫码或使用手机号登录。"; _qrHintLabel.Foreground = Theme.TextSecondary; }
+                await RefreshAccountCardStateAsync();
+                await BootstrapCurrentNodeAsync();
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "退出失败"); }
+        };
+        saveAccBtn.Click += async (_, _) =>
+        {
+            var rawApiId = apiIdBox.Text.Trim();
+            var rawApiHash = apiHashBox.Password.Trim();
+            int aid = 0;
+            if (!string.IsNullOrEmpty(rawApiId) || !string.IsNullOrEmpty(rawApiHash))
+            {
+                if (!int.TryParse(rawApiId, out aid) || aid <= 0 || string.IsNullOrEmpty(rawApiHash))
+                {
+                    MessageBox.Show(this, "如需使用自定义 API 凭据，请同时填写有效的数字 API ID 与 API Hash；两个都留空则自动使用内置默认凭据。", "提示");
+                    return;
+                }
+            }
+            try
+            {
+                var id = ActiveAccId();
+                var lbl = string.IsNullOrWhiteSpace(labelBox.Text) ? (id == "primary" ? "主账号" : id) : labelBox.Text.Trim();
+                await _client.SaveLocalAccountAsync(id, lbl, aid, rawApiHash);
+                await StartQrFlowAsync(id);
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "保存设置失败"); }
         };
         sendCodeBtn.Click += async (_, _) =>
         {
+            var phone = phoneBox.Text.Trim();
+            if (string.IsNullOrEmpty(phone))
+            {
+                MessageBox.Show(this, "请输入带国际区号的手机号（例如 +8613800000000）。", "提示");
+                return;
+            }
+            sendCodeBtn.IsEnabled = false;
             try
             {
-                var id = _localAccountId ?? idBox.Text.Trim();
-                await _client.StartLocalPhoneAsync(id, phoneBox.Text.Trim());
-                if (_qrHintLabel != null) _qrHintLabel.Text = "验证码已发送至您的 Telegram 客户端，请在右侧输入验证码。";
+                var id = ActiveAccId();
+                _localAccountId = id;
+                if (_qrHintLabel != null) { _qrHintLabel.Text = "正在连接 Telegram 请求发送登录验证码…"; _qrHintLabel.Foreground = Theme.AccentHover; }
+                await _client.StartLocalPhoneAsync(id, phone);
+                qrFrame.Visibility = Visibility.Collapsed;
+                if (_qrHintLabel != null) { _qrHintLabel.Text = "✓ 验证码已发送至您的手机 Telegram 客户端（或短信），请在下方输入验证码并提交。"; _qrHintLabel.Foreground = Theme.Success; }
+                smsBox.Focus();
             }
-            catch (Exception ex) { MessageBox.Show(this, ex.Message, "发送验证码失败"); }
+            catch (Exception ex)
+            {
+                if (_qrHintLabel != null) { _qrHintLabel.Text = $"发送验证码失败：{ex.Message}"; _qrHintLabel.Foreground = Theme.Danger; }
+                MessageBox.Show(this, ex.Message, "发送验证码失败");
+            }
+            finally { sendCodeBtn.IsEnabled = true; }
         };
         subCodeBtn.Click += async (_, _) =>
         {
+            var code = smsBox.Text.Trim();
+            if (string.IsNullOrEmpty(code))
+            {
+                MessageBox.Show(this, "请输入收到的 Telegram 验证码。", "提示");
+                return;
+            }
+            subCodeBtn.IsEnabled = false;
             try
             {
-                var st = await _client.SubmitLocalCodeAsync(_localAccountId ?? idBox.Text.Trim(), smsBox.Text.Trim());
-                if (_qrHintLabel != null) _qrHintLabel.Text = $"登录状态：{st.Status}（如开启了两步验证请继续提交两步密码）";
-                await BootstrapCurrentNodeAsync();
+                var id = ActiveAccId();
+                var st = await _client.SubmitLocalCodeAsync(id, code);
+                smsBox.Text = "";
+                if (st.Status == "authorized")
+                {
+                    try { await _client.SyncChatsAsync(id); } catch { }
+                    if (_qrHintLabel != null) { _qrHintLabel.Text = $"✓ 登录成功（{st.DisplayName}），已自动同步会话列表！"; _qrHintLabel.Foreground = Theme.Success; }
+                    await RefreshAccountCardStateAsync();
+                    await BootstrapCurrentNodeAsync();
+                }
+                else if (st.Status is "password_required" or "awaiting_password")
+                {
+                    if (_qrHintLabel != null) { _qrHintLabel.Text = "🔐 验证码通过！该账号开启了两步验证 (2FA)，请在右侧输入两步验证密码并点击提交。"; _qrHintLabel.Foreground = Theme.Warning; }
+                    pwd2faBox.Focus();
+                }
+                else
+                {
+                    if (_qrHintLabel != null) { _qrHintLabel.Text = $"当前登录状态：{st.Status}"; _qrHintLabel.Foreground = Theme.AccentHover; }
+                    await BootstrapCurrentNodeAsync();
+                }
             }
             catch (Exception ex) { MessageBox.Show(this, ex.Message, "验证码校验失败"); }
+            finally { subCodeBtn.IsEnabled = true; }
         };
         sub2faBtn.Click += async (_, _) =>
         {
+            if (string.IsNullOrEmpty(pwd2faBox.Password))
+            {
+                MessageBox.Show(this, "请输入您的 Telegram 两步验证密码。", "提示");
+                return;
+            }
+            sub2faBtn.IsEnabled = false;
             try
             {
-                await _client.SubmitLocalPasswordAsync(_localAccountId ?? idBox.Text.Trim(), pwd2faBox.Password);
+                var id = ActiveAccId();
+                var st = await _client.SubmitLocalPasswordAsync(id, pwd2faBox.Password);
                 pwd2faBox.Password = "";
+                try { await _client.SyncChatsAsync(id); } catch { }
+                if (_qrHintLabel != null) { _qrHintLabel.Text = $"✓ 登录成功（{st.DisplayName}），已自动同步会话列表！"; _qrHintLabel.Foreground = Theme.Success; }
+                await RefreshAccountCardStateAsync();
                 await BootstrapCurrentNodeAsync();
                 MessageBox.Show(this, "Telegram 账号登录成功！", "成功");
             }
             catch (Exception ex) { MessageBox.Show(this, ex.Message, "两步验证失败"); }
+            finally { sub2faBtn.IsEnabled = true; }
         };
 
         stack.Children.Add(Theme.MakeCard(accStack));

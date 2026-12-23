@@ -215,6 +215,13 @@ func NewApp(deps Dependencies) *App {
 			writeError(w, http.StatusBadRequest, fmt.Errorf("账号不接受代理策略，请在应用代理设置 /api/proxies 配置"))
 			return
 		}
+		if strings.TrimSpace(c.ID) == "" {
+			c.ID = "primary"
+		}
+		if err := c.ApplyDefaults(); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
 		if err := deps.Telegram.SaveAccount(c); err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return

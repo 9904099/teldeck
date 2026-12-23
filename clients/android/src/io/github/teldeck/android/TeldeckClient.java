@@ -438,6 +438,29 @@ public final class TeldeckClient {
         throw new Exception("获取登录二维码超时，请检查代理连通性");
     }
 
+    public String getLocalAccountStatus(String id) throws Exception {
+        JSONObject st = new JSONObject(request("GET", "/api/accounts/" + enc(id) + "/status", null));
+        return st.optString("status", "");
+    }
+
+    public String getLocalAccountDisplayName(String id) throws Exception {
+        JSONObject st = new JSONObject(request("GET", "/api/accounts/" + enc(id) + "/status", null));
+        String name = st.optString("display_name", "");
+        String user = st.optString("username", "");
+        if (!name.isEmpty() && !user.isEmpty()) return name + " (@" + user + ")";
+        if (!name.isEmpty()) return name;
+        if (!user.isEmpty()) return "@" + user;
+        return st.optString("account_id", id);
+    }
+
+    public void syncLocalChats(String id) {
+        try { request("POST", "/api/accounts/" + enc(id) + "/chats/sync", null); } catch (Exception ignored) {}
+    }
+
+    public void logoutLocalAccount(String id) throws Exception {
+        request("DELETE", "/api/accounts/" + enc(id) + "/session", null);
+    }
+
     public void startLocalPhone(String id, String phone) throws Exception {
         JSONObject req = new JSONObject();
         req.put("phone", phone);

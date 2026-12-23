@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -113,19 +114,32 @@ func NewService(ctx context.Context, accounts *account.Store, catalogStore *cata
 
 func (s *Service) Accounts() ([]account.Public, error) { return s.accounts.List() }
 func (s *Service) SaveAccount(c account.Credentials) error {
+	if err := c.ApplyDefaults(); err != nil {
+		return err
+	}
 	unlock := s.lockAccount(c.ID)
 	defer unlock()
+	var oldAPIID int
+	var oldAPIHash string
 	if old, err := s.accounts.Load(c.ID); err == nil {
+		oldAPIID, oldAPIHash = old.APIID, old.APIHash
 		c.Proxies, c.ActiveProxyID, c.ProxyURL = old.Proxies, old.ActiveProxyID, old.ProxyURL
 		c.Disconnected = old.Disconnected
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
-	}
-	// Account proxy input is retired; existing legacy fields are preserved only.
-	if _, err := s.accounts.Load(c.ID); errors.Is(err, os.ErrNotExist) {
+	} else {
+		// Account proxy input is retired; existing legacy fields are preserved only.
 		c.ProxyURL, c.ActiveProxyID, c.Proxies, c.Disconnected = "", "", nil, false
 	}
-	return s.accounts.Save(c)
+	if err := s.accounts.Save(c); err != nil {
+		return err
+	}
+	if oldAPIID != 0 && (oldAPIID != c.APIID || oldAPIHash != c.APIHash) {
+		stopCtx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
+		_ = s.stopRunner(stopCtx, c.ID)
+		cancel()
+	}
+	return nil
 }
 
 // UpdateProxy is retired: old clients must not mutate global policy.
@@ -235,7 +249,19 @@ func (s *Service) newRunner(credentials account.Credentials) (*runner, error) {
 	r := &runner{replaced: make(chan struct{}), events: make(chan string, 1), supervisedDone: make(chan struct{}), suppressDone: make(chan struct{}), attempt: s.attempt, credentials: credentials, loggedIn: loggedIn, ready: make(chan struct{}), state: State{AccountID: credentials.ID, Status: "connecting"}}
 	r.clientCtx, r.cancel = context.WithCancel(s.ctx)
 	r.done = make(chan struct{})
-	r.client = telegram.NewClient(credentials.APIID, credentials.APIHash, telegram.Options{OnDead: r.onDead, SessionStorage: &session.FileStorage{Path: sessionPath}, UpdateHandler: dispatcher, Resolver: dcs.Plain(dcs.PlainOptions{Dial: dcs.DialFunc(dial)})})
+	r.client = telegram.NewClient(credentials.APIID, credentials.APIHash, telegram.Options{
+		OnDead:         r.onDead,
+		SessionStorage: &session.FileStorage{Path: sessionPath},
+		UpdateHandler:  dispatcher,
+		Resolver:       dcs.Plain(dcs.PlainOptions{Dial: dcs.DialFunc(dial)}),
+		Device: telegram.DeviceConfig{
+			DeviceModel:    "Teldeck (" + runtime.GOOS + ")",
+			SystemVersion:  runtime.GOOS + "/" + runtime.GOARCH,
+			AppVersion:     "2.1.3",
+			SystemLangCode: "zh",
+			LangCode:       "zh",
+		},
+	})
 	return r, nil
 }
 
@@ -383,6 +409,9 @@ func (s *Service) startLoginRunner(ctx context.Context, id string) (*runner, con
 	if err := ctx.Err(); err != nil {
 		s.appMu.Unlock()
 		return nil, nil, err
+	}
+	if _, loadErr := s.accounts.Load(id); errors.Is(loadErr, os.ErrNotExist) {
+		_ = s.accounts.Save(account.Credentials{ID: id})
 	}
 	r, err := s.startRunner(id)
 	s.appMu.Unlock()

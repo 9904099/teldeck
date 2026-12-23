@@ -114,10 +114,15 @@ func TestNativeWindowsAndAndroidClientPayloadsPassStrictJSONDecoders(t *testing.
 		t.Fatalf("PUT /api/settings/download status=%d body=%s", tune.Code, tune.Body.String())
 	}
 
-	// 3. Save Telegram Account credentials
-	saveAcc := send(http.MethodPost, "/api/accounts", `{"id":"primary","label":"主账号","api_id":123456,"api_hash":"0123456789abcdef0123456789abcdef"}`)
-	if saveAcc.Code != http.StatusCreated {
-		t.Fatalf("POST /api/accounts status=%d body=%s", saveAcc.Code, saveAcc.Body.String())
+	// 3. Save Telegram Account credentials (both zero-config built-in default and custom API credentials)
+	zeroAcc := send(http.MethodPost, "/api/accounts", `{"id":"primary","label":"主账号","api_id":0,"api_hash":""}`)
+	if zeroAcc.Code != http.StatusCreated || !strings.Contains(zeroAcc.Body.String(), `"api_configured":true`) || !strings.Contains(zeroAcc.Body.String(), `"custom_api":false`) {
+		t.Fatalf("POST /api/accounts zero-config status=%d body=%s", zeroAcc.Code, zeroAcc.Body.String())
+	}
+
+	saveAcc := send(http.MethodPost, "/api/accounts", `{"id":"custom","label":"自定义账号","api_id":123456,"api_hash":"0123456789abcdef0123456789abcdef"}`)
+	if saveAcc.Code != http.StatusCreated || !strings.Contains(saveAcc.Body.String(), `"custom_api":true`) {
+		t.Fatalf("POST /api/accounts custom status=%d body=%s", saveAcc.Code, saveAcc.Body.String())
 	}
 
 	// 4. Arbitrary local directory registration

@@ -31,8 +31,27 @@ func TestCredentialStorePersistsSecretsWithOwnerOnlyPermissions(t *testing.T) {
 		t.Fatalf("mode = %o", info.Mode().Perm())
 	}
 	public := got.Public()
-	if public.APIConfigured != true || public.ProxyConfigured != true || public.APIHash != "" || public.ProxyURL != "" {
+	if public.APIConfigured != true || public.CustomAPI != true || public.ProxyConfigured != true || public.APIHash != "" || public.ProxyURL != "" {
 		t.Fatalf("public leaked or incomplete: %+v", public)
+	}
+}
+
+func TestCredentialStoreAppliesBuiltInDefaultAPICredentialsWhenOmitted(t *testing.T) {
+	store := NewStore(t.TempDir())
+	if err := store.Save(Credentials{ID: "primary"}); err != nil {
+		t.Fatalf("save default credentials failed: %v", err)
+	}
+	got, err := store.Load("primary")
+	if err != nil {
+		t.Fatalf("load primary: %v", err)
+	}
+	defID, defHash := DefaultAPICredentials()
+	if got.APIID != defID || got.APIHash != defHash || got.Label != "主账号" {
+		t.Fatalf("unexpected defaults: %+v", got)
+	}
+	pub := got.Public()
+	if !pub.APIConfigured || pub.CustomAPI || pub.APIHash != "" {
+		t.Fatalf("unexpected public view for built-in credentials: %+v", pub)
 	}
 }
 

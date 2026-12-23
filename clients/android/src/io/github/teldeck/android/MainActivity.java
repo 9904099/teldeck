@@ -1217,75 +1217,258 @@ public final class MainActivity extends Activity {
         }));
         wrap.addView(pxCard);
 
-        // Local Telegram Account Login Card
+        // Local Telegram Account Login Card (Zero-Config Built-In API + Optional Custom Override)
         LinearLayout accCard = UiKit.card(this);
-        accCard.addView(UiKit.label(this, "🔑 手机本机 Telegram 账号登录", 15f, UiKit.TEXT_PRI, true));
-        EditText apiIdBox = UiKit.input(this, "Telegram API ID (my.telegram.org)", false);
-        apiIdBox.setLayoutParams(addLp);
-        accCard.addView(apiIdBox);
+        accCard.addView(UiKit.label(this, "🔑 手机本机 Telegram 账号登录（免申请凭据）", 15f, UiKit.TEXT_PRI, true));
 
-        EditText apiHashBox = UiKit.input(this, "Telegram API Hash", true);
-        apiHashBox.setLayoutParams(addLp);
-        accCard.addView(apiHashBox);
+        TextView loginHint = UiKit.label(this,
+            "无需去网站申请 API ID / Hash！在手机上推荐直接输入手机号收验证码一键登录，也可生成二维码用另一台已登录设备扫码。",
+            12.5f, UiKit.TEXT_SEC, false);
+        loginHint.setLayoutParams(addLp);
+        accCard.addView(loginHint);
 
-        ImageView qrImg = new ImageView(this);
-        qrImg.setVisibility(View.GONE);
-        accCard.addView(qrImg);
-
-        Button saveQrBtn = UiKit.button(this, "保存 API 凭据并生成登录二维码", "primary");
-        saveQrBtn.setLayoutParams(addLp);
-        saveQrBtn.setOnClickListener(v -> ioPool.execute(() -> {
-            try {
-                int aid = Integer.parseInt(apiIdBox.getText().toString().trim());
-                String hash = apiHashBox.getText().toString().trim();
-                client.saveLocalAccount("primary", "手机账号", aid, hash);
-                Bitmap bmp = client.startAndFetchLocalQr("primary");
-                uiHandler.post(() -> {
-                    qrImg.setImageBitmap(bmp);
-                    qrImg.setVisibility(View.VISIBLE);
-                    toast("二维码已生成，也可用下方手机号验证码登录");
-                });
-            } catch (Exception e) { uiHandler.post(() -> toast("保存失败: " + e.getMessage())); }
-        }));
-        accCard.addView(saveQrBtn);
-
+        // 1. Zero-Config Phone + Code + 2FA Login (Best UX on single mobile device)
         EditText phoneBox = UiKit.input(this, "国际格式手机号 (如 +8613800000000)", false);
         phoneBox.setLayoutParams(addLp);
         accCard.addView(phoneBox);
 
-        Button sendSmsBtn = UiKit.button(this, "发送手机验证码", "secondary");
+        Button sendSmsBtn = UiKit.button(this, "📞 一键发送登录验证码（免填凭据）", "primary");
         sendSmsBtn.setLayoutParams(addLp);
-        sendSmsBtn.setOnClickListener(v -> ioPool.execute(() -> {
-            try {
-                client.startLocalPhone("primary", phoneBox.getText().toString().trim());
-                uiHandler.post(() -> toast("验证码已发送至 Telegram 客户端"));
-            } catch (Exception e) { uiHandler.post(() -> toast(e.getMessage())); }
-        }));
         accCard.addView(sendSmsBtn);
 
-        EditText codeBox = UiKit.input(this, "输入 Telegram 验证码", false);
+        EditText codeBox = UiKit.input(this, "输入收到的 Telegram 验证码", false);
         codeBox.setLayoutParams(addLp);
         accCard.addView(codeBox);
 
-        EditText pwd2faBox = UiKit.input(this, "两步验证密码（如开启了 2FA）", true);
+        EditText pwd2faBox = UiKit.input(this, "两步验证密码（如开启了 2FA，否则留空）", true);
         pwd2faBox.setLayoutParams(addLp);
         accCard.addView(pwd2faBox);
 
-        Button verifyBtn = UiKit.button(this, "提交验证码 / 两步验证完成登录", "primary");
+        Button verifyBtn = UiKit.button(this, "✓ 提交验证码完成登录", "primary");
         verifyBtn.setLayoutParams(addLp);
+        accCard.addView(verifyBtn);
+
+        // 2. 1-Click QR Code Login (For scanning with another device)
+        ImageView qrImg = new ImageView(this);
+        LinearLayout.LayoutParams qrLp = new LinearLayout.LayoutParams(UiKit.dp(this, 220), UiKit.dp(this, 220));
+        qrLp.topMargin = UiKit.dp(this, 10);
+        qrLp.gravity = Gravity.CENTER_HORIZONTAL;
+        qrImg.setLayoutParams(qrLp);
+        qrImg.setBackgroundColor(0xFFFFFFFF);
+        int qp = UiKit.dp(this, 8);
+        qrImg.setPadding(qp, qp, qp, qp);
+        qrImg.setVisibility(View.GONE);
+        accCard.addView(qrImg);
+
+        Button oneClickQrBtn = UiKit.button(this, "📱 或生成二维码（用另一台设备扫码登录）", "secondary");
+        oneClickQrBtn.setLayoutParams(addLp);
+        accCard.addView(oneClickQrBtn);
+
+        Button logoutBtn = UiKit.button(this, "退出本机当前登录账号", "danger");
+        logoutBtn.setLayoutParams(addLp);
+        logoutBtn.setVisibility(View.GONE);
+        accCard.addView(logoutBtn);
+
+        // Check live local account status on open
+        ioPool.execute(() -> {
+            try {
+                String st = client.getLocalAccountStatus("primary");
+                if ("authorized".equals(st)) {
+                    String who = client.getLocalAccountDisplayName("primary");
+                    uiHandler.post(() -> {
+                        loginHint.setText("● 当前本机已登录：" + who);
+                        loginHint.setTextColor(UiKit.SUCCESS);
+                        logoutBtn.setVisibility(View.VISIBLE);
+                    });
+                }
+            } catch (Exception ignored) {}
+        });
+
+        final Runnable startQrWatcher = () -> ioPool.execute(() -> {
+            for (int i = 0; i < 45 && "settings".equals(activeTab); i++) {
+                try {
+                    Thread.sleep(1500);
+                    String st = client.getLocalAccountStatus("primary");
+                    if ("authorized".equals(st)) {
+                        client.syncLocalChats("primary");
+                        String who = client.getLocalAccountDisplayName("primary");
+                        uiHandler.post(() -> {
+                            qrImg.setVisibility(View.GONE);
+                            loginHint.setText("✓ 扫码登录成功（" + who + "），已自动同步会话！");
+                            loginHint.setTextColor(UiKit.SUCCESS);
+                            logoutBtn.setVisibility(View.VISIBLE);
+                            toast("本机 Telegram 登录成功！");
+                            bootstrapActiveNode();
+                        });
+                        break;
+                    }
+                    if ("password_required".equals(st) || "awaiting_password".equals(st)) {
+                        uiHandler.post(() -> {
+                            qrImg.setVisibility(View.GONE);
+                            loginHint.setText("🔐 扫码成功！该账号开启了两步验证 (2FA)，请在上方填写两步验证密码并点击「提交验证码完成登录」。");
+                            loginHint.setTextColor(UiKit.WARNING);
+                            pwd2faBox.requestFocus();
+                        });
+                        break;
+                    }
+                } catch (Exception ignored) { break; }
+            }
+        });
+
+        oneClickQrBtn.setOnClickListener(v -> {
+            loginHint.setText("正在连接 Telegram 生成登录二维码…");
+            loginHint.setTextColor(UiKit.ACCENT);
+            ioPool.execute(() -> {
+                try {
+                    Bitmap bmp = client.startAndFetchLocalQr("primary");
+                    uiHandler.post(() -> {
+                        qrImg.setImageBitmap(bmp);
+                        qrImg.setVisibility(View.VISIBLE);
+                        loginHint.setText("请用另一台已登录 Telegram 的手机/平板：设置 → 设备 → 扫描上方二维码");
+                        loginHint.setTextColor(UiKit.ACCENT);
+                    });
+                    startQrWatcher.run();
+                } catch (Exception e) {
+                    uiHandler.post(() -> {
+                        loginHint.setText("生成二维码失败：" + e.getMessage() + "（请先检查上方代理是否启用并连通）");
+                        loginHint.setTextColor(UiKit.DANGER);
+                        toast("二维码生成失败: " + e.getMessage());
+                    });
+                }
+            });
+        });
+
+        sendSmsBtn.setOnClickListener(v -> {
+            String phone = phoneBox.getText().toString().trim();
+            if (phone.isEmpty()) {
+                toast("请输入带国际区号的手机号（如 +8613800000000）");
+                return;
+            }
+            loginHint.setText("正在连接 Telegram 请求发送验证码…");
+            loginHint.setTextColor(UiKit.ACCENT);
+            ioPool.execute(() -> {
+                try {
+                    client.startLocalPhone("primary", phone);
+                    uiHandler.post(() -> {
+                        qrImg.setVisibility(View.GONE);
+                        loginHint.setText("✓ 验证码已发送至您的 Telegram 客户端（或短信），请输入验证码后点击提交。");
+                        loginHint.setTextColor(UiKit.SUCCESS);
+                        toast("验证码已发送");
+                        codeBox.requestFocus();
+                    });
+                } catch (Exception e) {
+                    uiHandler.post(() -> {
+                        loginHint.setText("发送验证码失败：" + e.getMessage());
+                        loginHint.setTextColor(UiKit.DANGER);
+                        toast(e.getMessage());
+                    });
+                }
+            });
+        });
+
         verifyBtn.setOnClickListener(v -> ioPool.execute(() -> {
             try {
                 String code = codeBox.getText().toString().trim();
                 String pwd = pwd2faBox.getText().toString();
-                if (!code.isEmpty()) client.submitLocalCode("primary", code);
-                if (!pwd.isEmpty()) client.submitLocalPassword("primary", pwd);
+                if (code.isEmpty() && pwd.isEmpty()) {
+                    uiHandler.post(() -> toast("请输入收到的验证码（或两步验证密码）"));
+                    return;
+                }
+                String st = "";
+                if (!code.isEmpty()) {
+                    st = client.submitLocalCode("primary", code);
+                }
+                if (("password_required".equals(st) || "awaiting_password".equals(st)) && pwd.isEmpty()) {
+                    uiHandler.post(() -> {
+                        codeBox.setText("");
+                        loginHint.setText("🔐 验证码通过！该账号开启了两步验证 (2FA)，请输入两步验证密码后再点一次提交。");
+                        loginHint.setTextColor(UiKit.WARNING);
+                        toast("请输入两步验证密码");
+                        pwd2faBox.requestFocus();
+                    });
+                    return;
+                }
+                if (!pwd.isEmpty()) {
+                    client.submitLocalPassword("primary", pwd);
+                }
+                client.syncLocalChats("primary");
+                String who = client.getLocalAccountDisplayName("primary");
                 uiHandler.post(() -> {
+                    codeBox.setText("");
+                    pwd2faBox.setText("");
+                    loginHint.setText("✓ 本机登录成功：" + who);
+                    loginHint.setTextColor(UiKit.SUCCESS);
+                    logoutBtn.setVisibility(View.VISIBLE);
                     toast("本机 Telegram 登录成功！");
                     bootstrapActiveNode();
                 });
-            } catch (Exception e) { uiHandler.post(() -> toast("验证失败: " + e.getMessage())); }
+            } catch (Exception e) {
+                uiHandler.post(() -> {
+                    loginHint.setText("验证失败：" + e.getMessage());
+                    loginHint.setTextColor(UiKit.DANGER);
+                    toast("验证失败: " + e.getMessage());
+                });
+            }
         }));
-        accCard.addView(verifyBtn);
+
+        logoutBtn.setOnClickListener(v -> ioPool.execute(() -> {
+            try {
+                client.logoutLocalAccount("primary");
+                uiHandler.post(() -> {
+                    qrImg.setVisibility(View.GONE);
+                    logoutBtn.setVisibility(View.GONE);
+                    loginHint.setText("已退出登录。可随时重新使用手机号或二维码登录。");
+                    loginHint.setTextColor(UiKit.TEXT_SEC);
+                    toast("已退出本机账号");
+                    bootstrapActiveNode();
+                });
+            } catch (Exception e) { uiHandler.post(() -> toast("退出失败: " + e.getMessage())); }
+        }));
+
+        // 3. Collapsible Optional Custom API Credentials
+        Button advToggleBtn = UiKit.button(this, "▸ 高级选项：自定义 API ID / Hash（可选，默认免填）", "secondary");
+        advToggleBtn.setLayoutParams(addLp);
+        accCard.addView(advToggleBtn);
+
+        LinearLayout advBox = new LinearLayout(this);
+        advBox.setOrientation(LinearLayout.VERTICAL);
+        advBox.setVisibility(View.GONE);
+
+        EditText apiIdBox = UiKit.input(this, "自定义 API ID（可选，留空恢复内置默认凭据）", false);
+        apiIdBox.setLayoutParams(addLp);
+        advBox.addView(apiIdBox);
+
+        EditText apiHashBox = UiKit.input(this, "自定义 API Hash（可选，留空恢复内置默认凭据）", true);
+        apiHashBox.setLayoutParams(addLp);
+        advBox.addView(apiHashBox);
+
+        Button saveCustomBtn = UiKit.button(this, "保存自定义凭据设置", "secondary");
+        saveCustomBtn.setLayoutParams(addLp);
+        saveCustomBtn.setOnClickListener(v -> ioPool.execute(() -> {
+            try {
+                String rawId = apiIdBox.getText().toString().trim();
+                String rawHash = apiHashBox.getText().toString().trim();
+                int aid = 0;
+                if (!rawId.isEmpty() || !rawHash.isEmpty()) {
+                    if (rawId.isEmpty() || rawHash.isEmpty()) {
+                        uiHandler.post(() -> toast("自定义 API 凭据需同时填写 API ID 与 API Hash；留空则恢复内置凭据"));
+                        return;
+                    }
+                    aid = Integer.parseInt(rawId);
+                }
+                client.saveLocalAccount("primary", "手机账号", aid, rawHash);
+                final boolean custom = aid > 0;
+                uiHandler.post(() -> toast(custom ? "已保存自定义 API 凭据" : "已恢复使用内置默认 API 凭据"));
+            } catch (Exception e) { uiHandler.post(() -> toast("保存失败: " + e.getMessage())); }
+        }));
+        advBox.addView(saveCustomBtn);
+        accCard.addView(advBox);
+
+        advToggleBtn.setOnClickListener(v -> {
+            boolean open = advBox.getVisibility() != View.VISIBLE;
+            advBox.setVisibility(open ? View.VISIBLE : View.GONE);
+            advToggleBtn.setText((open ? "▾ " : "▸ ") + "高级选项：自定义 API ID / Hash（可选，默认免填）");
+        });
 
         wrap.addView(accCard);
         scroll.addView(wrap);

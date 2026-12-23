@@ -2,6 +2,17 @@
 
 All notable changes to **Teldeck** are documented in this file.
 
+## [2.1.3] - 2026-12-23
+
+### Added
+- **免申请 API 凭据 · 开箱一键扫码 / 手机号登录（Windows / Android / Web / 飞牛 fnOS 全端同步）**:
+  - 内置开源桌面客户端默认 MTProto `API ID / API Hash`（支持通过环境变量 `TELDECK_DEFAULT_API_ID` / `TELDECK_DEFAULT_API_HASH` 或界面折叠的「高级选项：自定义 API ID / Hash（可选）」按需覆盖），用户打开软件无需前往 `my.telegram.org` 申请开发者凭据即可直接一键扫码或输入手机号收验证码登录。
+  - `StartQR` 与 `StartPhone` 支持首次登录自动初始化默认 `primary` 账号；设备连接标识更新为 `Teldeck (<platform>) 2.1.3`。
+  - Windows 与 Android 原生端新增白底高对比二维码渲染框、扫码/2FA(`password_required`) 实时状态自动监听、连接异常即时反馈与一键退出登录按钮。
+
+### Fixed
+- 修复 Windows 目录句柄只读 `Sync()` (`FlushFileBuffers`) 导致的 `ERROR_ACCESS_DENIED`（应用级代理持久化与删除日志同步）及客户端严格 JSON 字段对齐（`v2.1.1`–`v2.1.2`）。
+
 ## [2.1.0] - 2026-12-22
 
 ### Added

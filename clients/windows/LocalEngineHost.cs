@@ -72,7 +72,7 @@ public sealed class LocalEngineHost : IDisposable
     {
         var asm = Assembly.GetExecutingAssembly();
         using var stream = asm.GetManifestResourceStream("teldeck-engine.exe");
-        var target = Path.Combine(binDir, "teldeck-engine-2.1.2.exe");
+        var target = Path.Combine(binDir, "teldeck-engine-2.1.3.exe");
         if (stream == null)
         {
             var localFallback = Path.Combine(AppContext.BaseDirectory, "teldeck-engine.exe");

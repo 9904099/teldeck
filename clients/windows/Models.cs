@@ -89,6 +89,7 @@ public sealed class AccountPublic
     [JsonPropertyName("id")] public string Id { get; set; } = "";
     [JsonPropertyName("label")] public string Label { get; set; } = "";
     [JsonPropertyName("api_configured")] public bool ApiConfigured { get; set; }
+    [JsonPropertyName("custom_api")] public bool CustomApi { get; set; }
 }
 
 public sealed class AccountState

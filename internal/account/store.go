@@ -8,7 +8,30 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
+	"strings"
 )
+
+const (
+	// BuiltInDesktopAPIID and BuiltInDesktopAPIHash are the public open-source
+	// Telegram Desktop client parameters used when the user does not supply
+	// custom my.telegram.org developer credentials.
+	BuiltInDesktopAPIID   = 2040
+	BuiltInDesktopAPIHash = "b18441a1ff607e10a989891a5462e627"
+)
+
+// DefaultAPICredentials returns the default API ID and API Hash, honoring
+// TELDECK_DEFAULT_API_ID / TELDECK_DEFAULT_API_HASH overrides when both are valid.
+func DefaultAPICredentials() (int, string) {
+	rawID := strings.TrimSpace(os.Getenv("TELDECK_DEFAULT_API_ID"))
+	rawHash := strings.TrimSpace(os.Getenv("TELDECK_DEFAULT_API_HASH"))
+	if rawID != "" && rawHash != "" {
+		if id, err := strconv.Atoi(rawID); err == nil && id > 0 {
+			return id, rawHash
+		}
+	}
+	return BuiltInDesktopAPIID, BuiltInDesktopAPIHash
+}
 
 var validID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 
@@ -63,13 +86,48 @@ type Public struct {
 	ID              string `json:"id"`
 	Label           string `json:"label"`
 	APIConfigured   bool   `json:"api_configured"`
+	CustomAPI       bool   `json:"custom_api"`
 	ProxyConfigured bool   `json:"-"`
 	APIHash         string `json:"-"`
 	ProxyURL        string `json:"-"`
 }
 
 func (c Credentials) Public() Public {
-	return Public{ID: c.ID, Label: c.Label, APIConfigured: c.APIID > 0 && c.APIHash != "", ProxyConfigured: c.ProxyURL != ""}
+	defID, defHash := DefaultAPICredentials()
+	configured := c.APIID > 0 && c.APIHash != ""
+	custom := configured && (c.APIID != defID || c.APIHash != defHash)
+	return Public{
+		ID:              c.ID,
+		Label:           c.Label,
+		APIConfigured:   configured,
+		CustomAPI:       custom,
+		ProxyConfigured: c.ProxyURL != "",
+	}
+}
+
+// ApplyDefaults normalizes account metadata and populates built-in default
+// API credentials when both api_id and api_hash are omitted. Partial custom
+// credentials (only api_id or only api_hash) remain a validation error.
+func (c *Credentials) ApplyDefaults() error {
+	c.ID = strings.TrimSpace(c.ID)
+	c.Label = strings.TrimSpace(c.Label)
+	c.APIHash = strings.TrimSpace(c.APIHash)
+	if !validID.MatchString(c.ID) {
+		return fmt.Errorf("invalid account id")
+	}
+	if c.APIID == 0 && c.APIHash == "" {
+		c.APIID, c.APIHash = DefaultAPICredentials()
+	} else if c.APIID <= 0 || c.APIHash == "" {
+		return fmt.Errorf("both api_id and api_hash are required when specifying custom API credentials")
+	}
+	if c.Label == "" {
+		if c.ID == "primary" {
+			c.Label = "主账号"
+		} else {
+			c.Label = c.ID
+		}
+	}
+	return nil
 }
 
 type Store struct{ dir string }
@@ -77,14 +135,8 @@ type Store struct{ dir string }
 func NewStore(dir string) *Store { return &Store{dir: dir} }
 
 func (s *Store) Save(c Credentials) error {
-	if !validID.MatchString(c.ID) {
-		return fmt.Errorf("invalid account id")
-	}
-	if c.APIID <= 0 || c.APIHash == "" {
-		return fmt.Errorf("api_id and api_hash are required")
-	}
-	if c.Label == "" {
-		c.Label = c.ID
+	if err := c.ApplyDefaults(); err != nil {
+		return err
 	}
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err
@@ -130,6 +182,9 @@ func (s *Store) LoadLegacy(id string) (Credentials, error) {
 	}
 	if c.ID != id {
 		return Credentials{}, fmt.Errorf("account id mismatch")
+	}
+	if c.APIID == 0 && c.APIHash == "" {
+		c.APIID, c.APIHash = DefaultAPICredentials()
 	}
 	return c, nil
 }

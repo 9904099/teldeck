@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <title>Teldeck</title>
-  <link rel="stylesheet" href="/app.css?v=2.1.0"><link rel="stylesheet" href="/conversation.css?v=2.1.0"><link rel="stylesheet" href="/library.css?v=2.1.0"><link rel="stylesheet" href="/devices.css?v=2.1.0">
+  <link rel="stylesheet" href="/app.css?v=2.1.3"><link rel="stylesheet" href="/conversation.css?v=2.1.3"><link rel="stylesheet" href="/library.css?v=2.1.3"><link rel="stylesheet" href="/devices.css?v=2.1.3">
 </head>
 <body>
 <div id="notice" role="status" aria-live="polite"></div>
@@ -276,16 +276,22 @@
                 <div id="account-list" class="list"></div>
               </div>
               <div class="queue-ops">
-                <button id="show-account-form" class="btn sm primary" type="button">新增 Telegram 账号</button>
+                <button id="quick-login-account" class="btn sm primary" type="button">一键扫码 / 手机号登录</button>
+                <button id="show-account-form" class="btn sm" type="button">新增 / 自定义账号</button>
                 <button id="sync-chats-settings" class="btn sm" type="button" hidden>同步会话</button>
               </div>
 
               <form id="account-form" class="stack hidden" autocomplete="off">
-                <div class="field"><label>账号标识</label><input class="input" name="id" required pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}" placeholder="primary"></div>
-                <div class="field"><label>显示名称</label><input class="input" name="label" required placeholder="主账号"></div>
-                <div class="field"><label>Telegram API ID</label><input class="input" name="api_id" required inputmode="numeric"></div>
-                <div class="field"><label>Telegram API Hash</label><input class="input" name="api_hash" required type="password" autocomplete="new-password"></div>
-                <div class="note"><span class="g">!</span><span>凭据仅写入本地数据目录的 0600 文件，不写浏览器存储。</span></div>
+                <div class="field"><label>账号标识</label><input class="input" name="id" required pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}" value="primary" placeholder="primary"></div>
+                <div class="field"><label>显示名称</label><input class="input" name="label" required value="主账号" placeholder="主账号"></div>
+                <details>
+                  <summary>高级选项：自定义 Telegram API ID / Hash（可选，默认免填）</summary>
+                  <div class="stack" style="margin-top:8px">
+                    <div class="field"><label>自定义 Telegram API ID（可选）</label><input class="input" name="api_id" inputmode="numeric" placeholder="留空自动使用内置默认凭据"></div>
+                    <div class="field"><label>自定义 Telegram API Hash（可选）</label><input class="input" name="api_hash" type="password" autocomplete="new-password" placeholder="留空自动使用内置默认凭据"></div>
+                  </div>
+                </details>
+                <div class="note"><span class="g">!</span><span>默认无需去网站申请凭据即可直接登录；如填写自定义凭据，仅保存在本地数据目录的 0600 文件，不写浏览器存储。</span></div>
                 <div class="queue-ops"><button class="btn sm primary" type="submit">保存并连接</button><button class="btn sm" type="button" id="cancel-account">取消</button></div>
               </form>
 
@@ -576,6 +582,6 @@
 
 <div id="xl-ctx-backdrop" class="xl-ctx-backdrop hidden" aria-hidden="true"></div>
 <div id="xl-ctx-menu" class="xl-ctx-menu hidden" role="menu" aria-label="任务右键菜单"></div>
-<script type="module" src="/fnos.js?v=2.1.0"></script><script src="/app.js?v=2.1.0"></script>
+<script type="module" src="/fnos.js?v=2.1.3"></script><script src="/app.js?v=2.1.3"></script>
 </body>
 </html>
