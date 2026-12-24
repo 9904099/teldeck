@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -32,8 +33,16 @@ public sealed class MainWindow : Window
 
     private List<ChatItem> _chats = new();
     private ChatItem? _selectedChat;
+    private List<MessageItem> _currentChatMessages = new();
+    private readonly Dictionary<string, MediaItem> _convCheckedMedia = new();
+    private bool _convMediaOnly;
+    private bool _convHideDownloaded;
+    private string _convSearchQuery = "";
+
     private List<MediaItem> _mediaItems = new();
-    private readonly HashSet<long> _checkedMediaIds = new();
+    private readonly Dictionary<string, MediaItem> _checkedMediaMap = new();
+    private readonly HashSet<long> _mediaCheckedChatIds = new();
+    private bool _mediaAllChats;
     private int _mediaOffset;
     private int _mediaTotal;
 
@@ -62,11 +71,13 @@ public sealed class MainWindow : Window
     private StackPanel? _chatListPanel;
     private StackPanel? _messageListPanel;
     private TextBlock? _chatHeaderTitle;
+    private Button? _convBatchDownloadBtn;
     private StackPanel? _mediaRowsPanel;
-    private ComboBox? _mediaChatCombo;
+    private Button? _mediaChatPickerBtn;
     private TextBox? _mediaSearchBox;
     private ComboBox? _mediaTypeCombo;
     private ComboBox? _mediaStatusCombo;
+    private CheckBox? _mediaHideDownloadedChk;
     private TextBlock? _mediaSummaryText;
     private Image? _qrImageControl;
     private TextBlock? _qrHintLabel;
@@ -388,7 +399,10 @@ public sealed class MainWindow : Window
         _client = new TeldeckApiClient(target.IsLocal ? _localProfile : target);
 
         _selectedTaskIds.Clear();
-        _checkedMediaIds.Clear();
+        _checkedMediaMap.Clear();
+        _convCheckedMedia.Clear();
+        _mediaCheckedChatIds.Clear();
+        _mediaAllChats = false;
         _chats.Clear();
         _selectedChat = null;
         _mediaItems.Clear();
@@ -877,13 +891,14 @@ public sealed class MainWindow : Window
         Grid.SetColumn(Theme.MakeCard(leftGrid, new Thickness(12), new Thickness(0)), 0);
         grid.Children.Add(leftGrid.Parent as UIElement ?? leftGrid);
 
-        // Right Messages Timeline
+        // Right Messages Timeline (with Filter + Multi-Check Batch Download Bar)
         var rightGrid = new Grid();
+        rightGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         rightGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         rightGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-        var headDock = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
-        var jumpMediaBtn = Theme.MakeButton("🖼 在媒体检索中筛选并批量下载 →", "primary");
+        var headDock = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+        var jumpMediaBtn = Theme.MakeButton("🖼 在媒体检索中跨群筛选 →");
         jumpMediaBtn.Click += (_, _) => SwitchTab("media");
         DockPanel.SetDock(jumpMediaBtn, Dock.Right);
         _chatHeaderTitle = Theme.MakeLabel(_selectedChat != null ? $"{_selectedChat.DisplayTitle}" : "请从左侧选择一个会话", 15, Theme.TextPrimary, bold: true);
@@ -892,9 +907,103 @@ public sealed class MainWindow : Window
         Grid.SetRow(headDock, 0);
         rightGrid.Children.Add(headDock);
 
+        // Conversation Filter & Multi-Check Action Subbar
+        var convSubDock = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+        var convRightBtns = new StackPanel { Orientation = Orientation.Horizontal };
+        var convCheckPageBtn = Theme.MakeButton("勾选本页未下载", padding: new Thickness(10, 5, 10, 5));
+        convCheckPageBtn.Margin = new Thickness(0, 0, 6, 0);
+        convCheckPageBtn.Click += (_, _) =>
+        {
+            if (_selectedChat == null) return;
+            foreach (var msg in _currentChatMessages)
+            {
+                if (msg.Media == null || msg.Media.Downloaded) continue;
+                if (msg.Media.MessageId <= 0) msg.Media.MessageId = msg.Id;
+                if (msg.Media.ChatId == 0) msg.Media.ChatId = _selectedChat.Id;
+                _convCheckedMedia[msg.Media.UniqueKey] = msg.Media;
+            }
+            RenderConversationMessageCards(_selectedChat);
+        };
+        var convClearBtn = Theme.MakeButton("清空勾选", padding: new Thickness(10, 5, 10, 5));
+        convClearBtn.Margin = new Thickness(0, 0, 6, 0);
+        convClearBtn.Click += (_, _) =>
+        {
+            _convCheckedMedia.Clear();
+            if (_selectedChat != null) RenderConversationMessageCards(_selectedChat);
+        };
+        _convBatchDownloadBtn = Theme.MakeButton($"⬇ 批量下载已选 ({_convCheckedMedia.Count})…", "primary", new Thickness(12, 5, 12, 5));
+        _convBatchDownloadBtn.Click += async (_, _) =>
+        {
+            if (_selectedChat == null) return;
+            if (_convCheckedMedia.Count == 0)
+            {
+                MessageBox.Show(this, "请先在下方消息列表中勾选要下载的媒体文件。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            await OpenNewDownloadModalAsync(_selectedChat.Id, _convCheckedMedia.Values.ToList());
+        };
+        convRightBtns.Children.Add(convCheckPageBtn);
+        convRightBtns.Children.Add(convClearBtn);
+        convRightBtns.Children.Add(_convBatchDownloadBtn);
+        DockPanel.SetDock(convRightBtns, Dock.Right);
+
+        var convFilters = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+        var onlyMediaChk = new CheckBox
+        {
+            Content = "只看含媒体",
+            Foreground = Theme.TextPrimary,
+            IsChecked = _convMediaOnly,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 12, 0)
+        };
+        var hideDlChk = new CheckBox
+        {
+            Content = "过滤已下载",
+            Foreground = Theme.TextPrimary,
+            IsChecked = _convHideDownloaded,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 12, 0)
+        };
+        var convSearchBox = Theme.MakeTextBox("筛选消息或文件名…", 170);
+        convSearchBox.Text = _convSearchQuery;
+        convSearchBox.Margin = new Thickness(0, 0, 8, 0);
+
+        onlyMediaChk.Click += async (_, _) =>
+        {
+            _convMediaOnly = onlyMediaChk.IsChecked == true;
+            if (_selectedChat != null) await LoadSelectedChatMessagesAsync(_selectedChat);
+        };
+        hideDlChk.Click += async (_, _) =>
+        {
+            _convHideDownloaded = hideDlChk.IsChecked == true;
+            if (_selectedChat != null) await LoadSelectedChatMessagesAsync(_selectedChat);
+        };
+        convSearchBox.KeyDown += async (_, e) =>
+        {
+            if (e.Key == Key.Enter && _selectedChat != null)
+            {
+                _convSearchQuery = convSearchBox.Text.Trim();
+                await LoadSelectedChatMessagesAsync(_selectedChat);
+            }
+        };
+        var convFilterGoBtn = Theme.MakeButton("筛选", padding: new Thickness(10, 5, 10, 5));
+        convFilterGoBtn.Click += async (_, _) =>
+        {
+            _convSearchQuery = convSearchBox.Text.Trim();
+            if (_selectedChat != null) await LoadSelectedChatMessagesAsync(_selectedChat);
+        };
+
+        convFilters.Children.Add(onlyMediaChk);
+        convFilters.Children.Add(hideDlChk);
+        convFilters.Children.Add(convSearchBox);
+        convFilters.Children.Add(convFilterGoBtn);
+        convSubDock.Children.Add(convFilters);
+        Grid.SetRow(convSubDock, 1);
+        rightGrid.Children.Add(convSubDock);
+
         _messageListPanel = new StackPanel();
         var msgScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = _messageListPanel };
-        Grid.SetRow(msgScroll, 1);
+        Grid.SetRow(msgScroll, 2);
         rightGrid.Children.Add(msgScroll);
 
         var rightCard = Theme.MakeCard(rightGrid, new Thickness(14), new Thickness(0));
@@ -925,6 +1034,7 @@ public sealed class MainWindow : Window
             btn.Click += async (_, _) =>
             {
                 _selectedChat = captured;
+                _convCheckedMedia.Clear();
                 RenderChatList();
                 await LoadSelectedChatMessagesAsync(captured);
             };
@@ -939,43 +1049,20 @@ public sealed class MainWindow : Window
         _ = _client.TriggerChatMediaSyncAsync(_localAccountId, chat.Id);
         try
         {
-            var page = await _client.GetMessagesAsync(_localAccountId, chat.Id, 80);
-            if (_chatHeaderTitle != null) _chatHeaderTitle.Text = $"{chat.DisplayTitle}  ·  已索引 {page.Total} 条消息";
-            _messageListPanel.Children.Clear();
-            foreach (var msg in page.Items)
+            var page = await _client.GetMessagesAsync(
+                _localAccountId,
+                chat.Id,
+                100,
+                mediaOnly: _convMediaOnly,
+                hideDownloaded: _convHideDownloaded,
+                query: _convSearchQuery);
+            _currentChatMessages = page.Items;
+            if (_chatHeaderTitle != null)
             {
-                var stack = new StackPanel();
-                var sender = string.IsNullOrWhiteSpace(msg.SenderName) ? "" : $"  {msg.SenderName}";
-                stack.Children.Add(Theme.MakeLabel($"#{msg.Id}{sender}  ·  {msg.Date.ToLocalTime():yyyy-MM-dd HH:mm}", 11.5, Theme.TextMuted));
-                if (!string.IsNullOrWhiteSpace(msg.Text))
-                {
-                    stack.Children.Add(new TextBlock
-                    {
-                        Text = msg.Text,
-                        Foreground = Theme.TextPrimary,
-                        TextWrapping = TextWrapping.Wrap,
-                        FontSize = 13,
-                        Margin = new Thickness(0, 4, 0, 4)
-                    });
-                }
-                if (msg.Media != null)
-                {
-                    var mediaBar = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
-                    var dlBtn = Theme.MakeButton("⬇ 新建下载…", "primary", new Thickness(10, 4, 10, 4));
-                    var capturedMedia = msg.Media;
-                    if (capturedMedia.MessageId <= 0) capturedMedia.MessageId = msg.Id;
-                    if (capturedMedia.ChatId == 0) capturedMedia.ChatId = chat.Id;
-                    dlBtn.Click += async (_, _) =>
-                    {
-                        await OpenNewDownloadModalAsync(chat.Id, new List<MediaItem> { capturedMedia });
-                    };
-                    DockPanel.SetDock(dlBtn, Dock.Right);
-                    mediaBar.Children.Add(dlBtn);
-                    mediaBar.Children.Add(Theme.MakeLabel($"📎 {capturedMedia.DisplayName}  ({Formatters.Bytes(capturedMedia.Size)})", 12.5, Theme.AccentHover, bold: true));
-                    stack.Children.Add(mediaBar);
-                }
-                _messageListPanel.Children.Add(Theme.MakeCard(stack, new Thickness(12, 9, 12, 9), new Thickness(0, 0, 0, 8)));
+                var filterNote = (_convMediaOnly || _convHideDownloaded || !string.IsNullOrWhiteSpace(_convSearchQuery)) ? "（当前筛选命中）" : "";
+                _chatHeaderTitle.Text = $"{chat.DisplayTitle}  ·  共 {page.Total} 条消息{filterNote}";
             }
+            RenderConversationMessageCards(chat);
         }
         catch (Exception ex)
         {
@@ -984,7 +1071,100 @@ public sealed class MainWindow : Window
         }
     }
 
+    private void RenderConversationMessageCards(ChatItem chat)
+    {
+        if (_messageListPanel == null) return;
+        _messageListPanel.Children.Clear();
+        if (_convBatchDownloadBtn != null)
+            _convBatchDownloadBtn.Content = $"⬇ 批量下载已选 ({_convCheckedMedia.Count})…";
+
+        if (_currentChatMessages.Count == 0)
+        {
+            _messageListPanel.Children.Add(Theme.MakeLabel("当前筛选条件下暂无匹配消息。", 13, Theme.TextSecondary));
+            return;
+        }
+
+        foreach (var msg in _currentChatMessages)
+        {
+            var stack = new StackPanel();
+            var sender = string.IsNullOrWhiteSpace(msg.SenderName) ? "" : $"  {msg.SenderName}";
+            stack.Children.Add(Theme.MakeLabel($"#{msg.Id}{sender}  ·  {msg.Date.ToLocalTime():yyyy-MM-dd HH:mm}", 11.5, Theme.TextMuted));
+            if (!string.IsNullOrWhiteSpace(msg.Text))
+            {
+                stack.Children.Add(new TextBlock
+                {
+                    Text = msg.Text,
+                    Foreground = Theme.TextPrimary,
+                    TextWrapping = TextWrapping.Wrap,
+                    FontSize = 13,
+                    Margin = new Thickness(0, 4, 0, 4)
+                });
+            }
+            if (msg.Media != null)
+            {
+                var capturedMedia = msg.Media;
+                if (capturedMedia.MessageId <= 0) capturedMedia.MessageId = msg.Id;
+                if (capturedMedia.ChatId == 0) capturedMedia.ChatId = chat.Id;
+                var key = capturedMedia.UniqueKey;
+
+                var mediaBar = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
+                var cb = new CheckBox
+                {
+                    IsChecked = _convCheckedMedia.ContainsKey(key),
+                    Content = "勾选",
+                    Foreground = Theme.TextSecondary,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 10, 0)
+                };
+                cb.Click += (_, _) =>
+                {
+                    if (cb.IsChecked == true) _convCheckedMedia[key] = capturedMedia;
+                    else _convCheckedMedia.Remove(key);
+                    if (_convBatchDownloadBtn != null)
+                        _convBatchDownloadBtn.Content = $"⬇ 批量下载已选 ({_convCheckedMedia.Count})…";
+                };
+                DockPanel.SetDock(cb, Dock.Left);
+                mediaBar.Children.Add(cb);
+
+                var dlBtn = Theme.MakeButton("⬇ 新建下载…", "primary", new Thickness(10, 4, 10, 4));
+                dlBtn.Click += async (_, _) =>
+                {
+                    await OpenNewDownloadModalAsync(chat.Id, new List<MediaItem> { capturedMedia });
+                };
+                DockPanel.SetDock(dlBtn, Dock.Right);
+                mediaBar.Children.Add(dlBtn);
+
+                var infoRow = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+                infoRow.Children.Add(Theme.MakeLabel($"📎 {capturedMedia.DisplayName}  ({Formatters.Bytes(capturedMedia.Size)})", 12.5, Theme.AccentHover, bold: true));
+                if (capturedMedia.Downloaded)
+                {
+                    var donePill = Theme.MakePill("✓ 已下载", Theme.SuccessSoft, Theme.Success);
+                    donePill.Margin = new Thickness(8, 0, 0, 0);
+                    infoRow.Children.Add(donePill);
+                }
+                mediaBar.Children.Add(infoRow);
+                stack.Children.Add(mediaBar);
+            }
+            _messageListPanel.Children.Add(Theme.MakeCard(stack, new Thickness(12, 9, 12, 9), new Thickness(0, 0, 0, 8)));
+        }
+    }
+
     // ═══════════════════ VIEW 4: MEDIA SEARCH & BATCH DOWNLOAD ═══════════════════
+    private string GetMediaChatPickerButtonText()
+    {
+        if (_mediaAllChats)
+            return $"💬 对话筛选：全部对话 ({_chats.Count}) ▾";
+        if (_mediaCheckedChatIds.Count == 1)
+        {
+            var id = _mediaCheckedChatIds.First();
+            var title = _chats.FirstOrDefault(x => x.Id == id)?.DisplayTitle ?? $"会话 #{id}";
+            return $"💬 对话：{title} ▾";
+        }
+        if (_mediaCheckedChatIds.Count > 1)
+            return $"💬 对话：已勾选 {_mediaCheckedChatIds.Count} 个对话 ▾";
+        return "💬 点击勾选要检索的对话 ▾";
+    }
+
     private UIElement BuildMediaSearchView()
     {
         var grid = new Grid { Margin = new Thickness(18) };
@@ -992,38 +1172,219 @@ public sealed class MainWindow : Window
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
+        if (!_mediaAllChats && _mediaCheckedChatIds.Count == 0)
+        {
+            if (_selectedChat != null)
+                _mediaCheckedChatIds.Add(_selectedChat.Id);
+            else if (_chats.Count > 0)
+                _mediaAllChats = true;
+        }
+
         // Filter row
         var filterWrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
-        _mediaChatCombo = new ComboBox { Width = 230, Margin = new Thickness(0, 0, 8, 6), Padding = new Thickness(8, 5, 8, 5) };
-        foreach (var c in _chats) _mediaChatCombo.Items.Add(c);
-        _mediaChatCombo.DisplayMemberPath = "DisplayTitle";
-        if (_selectedChat != null)
-            _mediaChatCombo.SelectedItem = _chats.FirstOrDefault(x => x.Id == _selectedChat.Id);
-        else if (_chats.Count > 0)
-            _mediaChatCombo.SelectedIndex = 0;
 
-        _mediaSearchBox = Theme.MakeTextBox("按文件名或消息关键词筛选…", 220);
+        _mediaChatPickerBtn = Theme.MakeButton(GetMediaChatPickerButtonText(), "active-pill", new Thickness(12, 6, 12, 6));
+        _mediaChatPickerBtn.MaxWidth = 280;
+        _mediaChatPickerBtn.Margin = new Thickness(0, 0, 8, 6);
+
+        var chatPopup = new Popup
+        {
+            PlacementTarget = _mediaChatPickerBtn,
+            Placement = PlacementMode.Bottom,
+            StaysOpen = false,
+            AllowsTransparency = true
+        };
+        var popBorder = new Border
+        {
+            Width = 360,
+            Background = Theme.BgCard,
+            BorderBrush = Theme.BorderSubtle,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(12)
+        };
+        var popStack = new StackPanel();
+        var popSearch = Theme.MakeTextBox("搜索群组/频道名称…");
+        popSearch.Margin = new Thickness(0, 0, 0, 8);
+        popStack.Children.Add(popSearch);
+
+        var popActionRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
+        var popAllBtn = Theme.MakeButton("全选全部对话", padding: new Thickness(9, 4, 9, 4));
+        popAllBtn.Margin = new Thickness(0, 0, 6, 0);
+        var popCurBtn = Theme.MakeButton("仅当前会话", padding: new Thickness(9, 4, 9, 4));
+        popCurBtn.Margin = new Thickness(0, 0, 6, 0);
+        var popClearBtn = Theme.MakeButton("清空", padding: new Thickness(9, 4, 9, 4));
+        popActionRow.Children.Add(popAllBtn);
+        popActionRow.Children.Add(popCurBtn);
+        popActionRow.Children.Add(popClearBtn);
+        popStack.Children.Add(popActionRow);
+
+        var popListPanel = new StackPanel();
+        var popScroll = new ScrollViewer
+        {
+            MaxHeight = 250,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = popListPanel,
+            Margin = new Thickness(0, 0, 0, 8)
+        };
+        popStack.Children.Add(popScroll);
+
+        var popFoot = new DockPanel();
+        var popApplyBtn = Theme.MakeButton("✓ 应用对话筛选", "primary", new Thickness(12, 5, 12, 5));
+        DockPanel.SetDock(popApplyBtn, Dock.Right);
+        var popCountLabel = Theme.MakeLabel("", 12, Theme.TextSecondary);
+        popCountLabel.VerticalAlignment = VerticalAlignment.Center;
+        popFoot.Children.Add(popApplyBtn);
+        popFoot.Children.Add(popCountLabel);
+        popStack.Children.Add(popFoot);
+        popBorder.Child = popStack;
+        chatPopup.Child = popBorder;
+
+        var pendingIds = new HashSet<long>();
+        bool pendingAll = false;
+
+        void RenderPopupChats()
+        {
+            popListPanel.Children.Clear();
+            var kw = popSearch.Text.Trim();
+            var list = string.IsNullOrEmpty(kw)
+                ? _chats
+                : _chats.Where(c => c.DisplayTitle.Contains(kw, StringComparison.OrdinalIgnoreCase) || c.Username.Contains(kw, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (list.Count == 0)
+            {
+                popListPanel.Children.Add(Theme.MakeLabel(_chats.Count == 0 ? "请先在「对话浏览」同步会话列表" : "没有匹配的对话", 12, Theme.TextMuted));
+            }
+            foreach (var c in list)
+            {
+                var chk = new CheckBox
+                {
+                    Content = $"[{c.KindLabel}] {c.DisplayTitle}",
+                    Foreground = Theme.TextPrimary,
+                    IsChecked = pendingAll || pendingIds.Contains(c.Id),
+                    Margin = new Thickness(2, 4, 2, 4)
+                };
+                var captured = c;
+                chk.Click += (_, _) =>
+                {
+                    if (pendingAll)
+                    {
+                        pendingAll = false;
+                        pendingIds.Clear();
+                        foreach (var item in _chats) pendingIds.Add(item.Id);
+                    }
+                    if (chk.IsChecked == true) pendingIds.Add(captured.Id);
+                    else pendingIds.Remove(captured.Id);
+                    if (_chats.Count > 1 && pendingIds.Count == _chats.Count) pendingAll = true;
+                    popCountLabel.Text = pendingAll ? $"已全选全部 {_chats.Count} 个对话" : $"已勾选 {pendingIds.Count} 个对话";
+                };
+                popListPanel.Children.Add(chk);
+            }
+            popCountLabel.Text = pendingAll ? $"已全选全部 {_chats.Count} 个对话" : $"已勾选 {pendingIds.Count} 个对话";
+        }
+
+        _mediaChatPickerBtn.Click += (_, _) =>
+        {
+            pendingAll = _mediaAllChats;
+            pendingIds.Clear();
+            foreach (var id in _mediaCheckedChatIds) pendingIds.Add(id);
+            RenderPopupChats();
+            chatPopup.IsOpen = true;
+        };
+        popSearch.TextChanged += (_, _) => RenderPopupChats();
+        popAllBtn.Click += (_, _) => { pendingAll = true; pendingIds.Clear(); RenderPopupChats(); };
+        popCurBtn.Click += (_, _) =>
+        {
+            pendingAll = false;
+            pendingIds.Clear();
+            if (_selectedChat != null) pendingIds.Add(_selectedChat.Id);
+            else if (_chats.Count > 0) pendingIds.Add(_chats[0].Id);
+            RenderPopupChats();
+        };
+        popClearBtn.Click += (_, _) => { pendingAll = false; pendingIds.Clear(); RenderPopupChats(); };
+        popApplyBtn.Click += async (_, _) =>
+        {
+            if (!pendingAll && pendingIds.Count == 0)
+            {
+                MessageBox.Show(this, "请至少勾选 1 个对话，或点击「全选全部对话」。", "提示");
+                return;
+            }
+            _mediaAllChats = pendingAll;
+            _mediaCheckedChatIds.Clear();
+            if (!pendingAll)
+            {
+                foreach (var id in pendingIds) _mediaCheckedChatIds.Add(id);
+                if (_mediaCheckedChatIds.Count == 1)
+                    _selectedChat = _chats.FirstOrDefault(x => x.Id == _mediaCheckedChatIds.First()) ?? _selectedChat;
+            }
+            if (_mediaChatPickerBtn != null) _mediaChatPickerBtn.Content = GetMediaChatPickerButtonText();
+            chatPopup.IsOpen = false;
+
+            var syncTargets = _mediaAllChats ? _chats.Take(3).Select(c => c.Id) : _mediaCheckedChatIds.Take(5);
+            foreach (var cid in syncTargets) _ = _client.TriggerChatMediaSyncAsync(_localAccountId, cid);
+            await LoadMediaPageAsync(reset: true);
+        };
+
+        _mediaSearchBox = Theme.MakeTextBox("按文件名或消息关键词筛选…", 210);
         _mediaSearchBox.Margin = new Thickness(0, 0, 8, 6);
+        _mediaSearchBox.KeyDown += async (_, e) =>
+        {
+            if (e.Key == Key.Enter) await LoadMediaPageAsync(reset: true);
+        };
 
-        _mediaTypeCombo = new ComboBox { Width = 110, Margin = new Thickness(0, 0, 8, 6), Padding = new Thickness(8, 5, 8, 5) };
+        _mediaTypeCombo = new ComboBox { Width = 105, Margin = new Thickness(0, 0, 8, 6), Padding = new Thickness(8, 5, 8, 5) };
         _mediaTypeCombo.Items.Add(new ComboBoxItem { Content = "全部类型", Tag = "all", IsSelected = true });
         _mediaTypeCombo.Items.Add(new ComboBoxItem { Content = "视频", Tag = "video" });
         _mediaTypeCombo.Items.Add(new ComboBoxItem { Content = "图片", Tag = "photo" });
         _mediaTypeCombo.Items.Add(new ComboBoxItem { Content = "音频", Tag = "audio" });
         _mediaTypeCombo.Items.Add(new ComboBoxItem { Content = "文档", Tag = "document" });
 
-        _mediaStatusCombo = new ComboBox { Width = 115, Margin = new Thickness(0, 0, 8, 6), Padding = new Thickness(8, 5, 8, 5) };
+        _mediaHideDownloadedChk = new CheckBox
+        {
+            Content = "过滤已下载",
+            Foreground = Theme.TextPrimary,
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(4, 0, 10, 6)
+        };
+
+        _mediaStatusCombo = new ComboBox { Width = 110, Margin = new Thickness(0, 0, 8, 6), Padding = new Thickness(8, 5, 8, 5) };
         _mediaStatusCombo.Items.Add(new ComboBoxItem { Content = "全部状态", Tag = "", IsSelected = true });
         _mediaStatusCombo.Items.Add(new ComboBoxItem { Content = "仅未下载", Tag = "false" });
-        _mediaStatusCombo.Items.Add(new ComboBoxItem { Content = "已下载", Tag = "true" });
+        _mediaStatusCombo.Items.Add(new ComboBoxItem { Content = "仅已下载", Tag = "true" });
+
+        bool syncingStatusControls = false;
+        _mediaHideDownloadedChk.Click += async (_, _) =>
+        {
+            if (syncingStatusControls) return;
+            syncingStatusControls = true;
+            _mediaStatusCombo.SelectedIndex = _mediaHideDownloadedChk.IsChecked == true ? 1 : 0;
+            syncingStatusControls = false;
+            await LoadMediaPageAsync(reset: true);
+        };
+        _mediaStatusCombo.SelectionChanged += async (_, _) =>
+        {
+            if (syncingStatusControls || !IsLoaded) return;
+            syncingStatusControls = true;
+            var tag = (_mediaStatusCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "";
+            _mediaHideDownloadedChk.IsChecked = tag == "false";
+            syncingStatusControls = false;
+            await LoadMediaPageAsync(reset: true);
+        };
+        _mediaTypeCombo.SelectionChanged += async (_, _) =>
+        {
+            if (!IsLoaded) return;
+            await LoadMediaPageAsync(reset: true);
+        };
 
         var searchBtn = Theme.MakeButton("🔍 搜索媒体", "primary");
         searchBtn.Margin = new Thickness(0, 0, 8, 6);
         searchBtn.Click += async (_, _) => await LoadMediaPageAsync(reset: true);
 
-        filterWrap.Children.Add(_mediaChatCombo);
+        filterWrap.Children.Add(_mediaChatPickerBtn);
+        filterWrap.Children.Add(chatPopup);
         filterWrap.Children.Add(_mediaSearchBox);
         filterWrap.Children.Add(_mediaTypeCombo);
+        filterWrap.Children.Add(_mediaHideDownloadedChk);
         filterWrap.Children.Add(_mediaStatusCombo);
         filterWrap.Children.Add(searchBtn);
         Grid.SetRow(filterWrap, 0);
@@ -1032,35 +1393,46 @@ public sealed class MainWindow : Window
         // Batch bar
         var batchDock = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
         var batchBtns = new StackPanel { Orientation = Orientation.Horizontal };
+        var checkUndownloadedBtn = Theme.MakeButton("全选当前未下载");
+        checkUndownloadedBtn.Margin = new Thickness(0, 0, 8, 0);
+        checkUndownloadedBtn.Click += (_, _) =>
+        {
+            foreach (var m in _mediaItems)
+            {
+                if (!m.Downloaded) _checkedMediaMap[m.UniqueKey] = m;
+            }
+            RenderMediaRows();
+        };
         var checkAllBtn = Theme.MakeButton("全选当前列表");
         checkAllBtn.Margin = new Thickness(0, 0, 8, 0);
         checkAllBtn.Click += (_, _) =>
         {
-            foreach (var m in _mediaItems) _checkedMediaIds.Add(m.MessageId);
+            foreach (var m in _mediaItems) _checkedMediaMap[m.UniqueKey] = m;
             RenderMediaRows();
         };
         var uncheckBtn = Theme.MakeButton("清空勾选");
         uncheckBtn.Margin = new Thickness(0, 0, 8, 0);
-        uncheckBtn.Click += (_, _) => { _checkedMediaIds.Clear(); RenderMediaRows(); };
+        uncheckBtn.Click += (_, _) => { _checkedMediaMap.Clear(); RenderMediaRows(); };
 
         var batchDlBtn = Theme.MakeButton("⬇ 批量新建下载…", "primary");
         batchDlBtn.Click += async (_, _) =>
         {
-            if (_mediaChatCombo?.SelectedItem is not ChatItem chat) return;
-            var chosen = _mediaItems.Where(m => _checkedMediaIds.Contains(m.MessageId)).ToList();
+            var chosen = _checkedMediaMap.Values.ToList();
             if (chosen.Count == 0)
             {
                 MessageBox.Show(this, "请先勾选至少一个媒体文件。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
-            await OpenNewDownloadModalAsync(chat.Id, chosen);
+            long fallbackChatId = chosen[0].ChatId != 0 ? chosen[0].ChatId : (_selectedChat?.Id ?? 0);
+            await OpenNewDownloadModalAsync(fallbackChatId, chosen);
         };
+        batchBtns.Children.Add(checkUndownloadedBtn);
         batchBtns.Children.Add(checkAllBtn);
         batchBtns.Children.Add(uncheckBtn);
         batchBtns.Children.Add(batchDlBtn);
         DockPanel.SetDock(batchBtns, Dock.Right);
 
-        _mediaSummaryText = Theme.MakeLabel("请选择会话并检索媒体", 13, Theme.TextSecondary);
+        _mediaSummaryText = Theme.MakeLabel("请选择对话并检索媒体", 13, Theme.TextSecondary);
         batchDock.Children.Add(_mediaSummaryText);
         Grid.SetRow(batchDock, 1);
         grid.Children.Add(batchDock);
@@ -1070,28 +1442,21 @@ public sealed class MainWindow : Window
         Grid.SetRow(scroll, 2);
         grid.Children.Add(scroll);
 
-        _mediaChatCombo.SelectionChanged += async (_, _) =>
-        {
-            if (_mediaChatCombo.SelectedItem is ChatItem c)
-            {
-                _selectedChat = c;
-                _ = _client.TriggerChatMediaSyncAsync(_localAccountId, c.Id);
-                await LoadMediaPageAsync(reset: true);
-            }
-        };
-
         _ = LoadMediaPageAsync(reset: true);
         return grid;
     }
 
     private async Task LoadMediaPageAsync(bool reset)
     {
-        if (_mediaChatCombo?.SelectedItem is not ChatItem chat) return;
+        if (!_mediaAllChats && _mediaCheckedChatIds.Count == 0)
+        {
+            if (_mediaSummaryText != null) _mediaSummaryText.Text = "请点击左上角「对话」勾选至少一个会话进行检索";
+            return;
+        }
         if (reset)
         {
             _mediaOffset = 0;
             _mediaItems.Clear();
-            _checkedMediaIds.Clear();
         }
         var q = _mediaSearchBox?.Text.Trim() ?? "";
         var typeTag = (_mediaTypeCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "all";
@@ -1099,7 +1464,8 @@ public sealed class MainWindow : Window
 
         try
         {
-            var page = await _client.GetMediaAsync(_localAccountId, chat.Id, q, typeTag, dlTag, _mediaOffset, 60);
+            IReadOnlyCollection<long>? chatFilter = _mediaAllChats ? null : _mediaCheckedChatIds;
+            var page = await _client.GetMediaMultiChatAsync(_localAccountId, chatFilter, q, typeTag, dlTag, _mediaOffset, 60);
             _mediaTotal = page.Total;
             _mediaItems.AddRange(page.Items);
             _mediaOffset = _mediaItems.Count;
@@ -1115,25 +1481,27 @@ public sealed class MainWindow : Window
     {
         if (_mediaRowsPanel == null) return;
         _mediaRowsPanel.Children.Clear();
+        bool showChatBadge = _mediaAllChats || _mediaCheckedChatIds.Count > 1;
         if (_mediaSummaryText != null)
-            _mediaSummaryText.Text = $"已加载 {_mediaItems.Count} / 共 {_mediaTotal} 个媒体  ·  已勾选 {_checkedMediaIds.Count} 个";
+            _mediaSummaryText.Text = $"已加载 {_mediaItems.Count} / 共 {_mediaTotal} 个媒体  ·  已勾选 {_checkedMediaMap.Count} 个";
 
         foreach (var item in _mediaItems)
         {
             var row = new DockPanel();
+            var key = item.UniqueKey;
             var cb = new CheckBox
             {
-                IsChecked = _checkedMediaIds.Contains(item.MessageId),
+                IsChecked = _checkedMediaMap.ContainsKey(key),
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 10, 0)
             };
             var captured = item;
             cb.Click += (_, _) =>
             {
-                if (cb.IsChecked == true) _checkedMediaIds.Add(captured.MessageId);
-                else _checkedMediaIds.Remove(captured.MessageId);
+                if (cb.IsChecked == true) _checkedMediaMap[key] = captured;
+                else _checkedMediaMap.Remove(key);
                 if (_mediaSummaryText != null)
-                    _mediaSummaryText.Text = $"已加载 {_mediaItems.Count} / 共 {_mediaTotal} 个媒体  ·  已勾选 {_checkedMediaIds.Count} 个";
+                    _mediaSummaryText.Text = $"已加载 {_mediaItems.Count} / 共 {_mediaTotal} 个媒体  ·  已勾选 {_checkedMediaMap.Count} 个";
             };
             DockPanel.SetDock(cb, Dock.Left);
             row.Children.Add(cb);
@@ -1144,11 +1512,20 @@ public sealed class MainWindow : Window
             row.Children.Add(dlBtn);
 
             var infoStack = new StackPanel();
-            var line1 = new StackPanel { Orientation = Orientation.Horizontal };
+            var line1 = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
             line1.Children.Add(Theme.MakePill(string.IsNullOrEmpty(captured.MediaType) ? "FILE" : captured.MediaType.ToUpperInvariant(), Theme.BgElevated, Theme.AccentHover));
+            if (showChatBadge)
+            {
+                var chatName = !string.IsNullOrWhiteSpace(captured.ChatTitle)
+                    ? captured.ChatTitle
+                    : (_chats.FirstOrDefault(c => c.Id == captured.ChatId)?.DisplayTitle ?? $"会话 #{captured.ChatId}");
+                var chatPill = Theme.MakePill($"💬 {chatName}", Theme.BgElevated, Theme.TextSecondary);
+                chatPill.Margin = new Thickness(6, 0, 0, 0);
+                line1.Children.Add(chatPill);
+            }
             if (captured.Downloaded)
             {
-                var donePill = Theme.MakePill("已下载", Theme.SuccessSoft, Theme.Success);
+                var donePill = Theme.MakePill("✓ 已下载", Theme.SuccessSoft, Theme.Success);
                 donePill.Margin = new Thickness(6, 0, 0, 0);
                 line1.Children.Add(donePill);
             }
@@ -2069,7 +2446,11 @@ public sealed class MainWindow : Window
                     _settings.LocalDefaultDownloadDir = dlg.ChosenFolder;
                     _settings.Save();
                 }
-                _checkedMediaIds.Clear();
+                foreach (var it in items)
+                {
+                    _checkedMediaMap.Remove(it.UniqueKey);
+                    _convCheckedMedia.Remove(it.UniqueKey);
+                }
                 await RefreshSnapshotAndDownloadsAsync();
                 SwitchTab("queue");
             }

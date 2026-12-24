@@ -149,11 +149,21 @@ public sealed class TeldeckApiClient : IDisposable
         try { await PostJsonAsync(path, new { }); } catch { }
     }
 
-    public Task<MessagePage> GetMessagesAsync(string? localAccountId, long chatId, int limit = 80)
+    public Task<MessagePage> GetMessagesAsync(
+        string? localAccountId,
+        long chatId,
+        int limit = 80,
+        bool mediaOnly = false,
+        bool hideDownloaded = false,
+        string query = "")
     {
+        var sb = new StringBuilder($"?limit={limit}");
+        if (mediaOnly) sb.Append("&media_only=true");
+        if (hideDownloaded) sb.Append("&downloaded=false");
+        if (!string.IsNullOrWhiteSpace(query)) sb.Append("&q=").Append(Uri.EscapeDataString(query.Trim()));
         string path = Profile.IsLocal
-            ? $"api/accounts/{Uri.EscapeDataString(localAccountId ?? "")}/chats/{chatId}/messages?limit={limit}"
-            : $"api/remote/chats/{chatId}/messages?limit={limit}";
+            ? $"api/accounts/{Uri.EscapeDataString(localAccountId ?? "")}/chats/{chatId}/messages{sb}"
+            : $"api/remote/chats/{chatId}/messages{sb}";
         return GetAsync<MessagePage>(path);
     }
 
@@ -166,6 +176,31 @@ public sealed class TeldeckApiClient : IDisposable
         string path = Profile.IsLocal
             ? $"api/accounts/{Uri.EscapeDataString(localAccountId ?? "")}/chats/{chatId}/media{sb}"
             : $"api/remote/chats/{chatId}/media{sb}";
+        return GetAsync<MediaPage>(path);
+    }
+
+    public Task<MediaPage> GetMediaMultiChatAsync(
+        string? localAccountId,
+        IReadOnlyCollection<long>? chatIds,
+        string query,
+        string mediaType,
+        string downloadedFilter,
+        int offset,
+        int limit)
+    {
+        if (chatIds != null && chatIds.Count == 1)
+        {
+            return GetMediaAsync(localAccountId, chatIds.First(), query, mediaType, downloadedFilter, offset, limit);
+        }
+        var sb = new StringBuilder($"?offset={offset}&limit={limit}");
+        if (chatIds != null && chatIds.Count > 1)
+            sb.Append("&chats=").Append(string.Join(",", chatIds));
+        if (!string.IsNullOrWhiteSpace(query)) sb.Append("&q=").Append(Uri.EscapeDataString(query));
+        if (!string.IsNullOrWhiteSpace(mediaType) && mediaType != "all") sb.Append("&type=").Append(Uri.EscapeDataString(mediaType));
+        if (downloadedFilter == "true" || downloadedFilter == "false") sb.Append("&downloaded=").Append(downloadedFilter);
+        string path = Profile.IsLocal
+            ? $"api/accounts/{Uri.EscapeDataString(localAccountId ?? "")}/media{sb}"
+            : $"api/remote/media{sb}";
         return GetAsync<MediaPage>(path);
     }
 
@@ -229,14 +264,23 @@ public sealed class TeldeckApiClient : IDisposable
                 await PostJsonAsync("api/download-directories/roots", new { path = localFullFolder, select = saveAsDefault, create = true });
                 targetRoot = localFullFolder;
             }
+            var distinctChats = items.Select(m => m.ChatId != 0 ? m.ChatId : chatId).Distinct().ToList();
+            bool multiChat = distinctChats.Count > 1 || (distinctChats.Count == 1 && distinctChats[0] == 0);
             var payload = new Dictionary<string, object?>
             {
-                ["message_ids"] = items.Select(m => m.MessageId).ToList(),
                 ["flat"] = flat,
                 ["start_paused"] = startPaused,
                 ["prioritize"] = prioritize,
                 ["save_as_default"] = saveAsDefault
             };
+            if (multiChat)
+            {
+                payload["items"] = items.Select(m => new { chat_id = m.ChatId != 0 ? m.ChatId : chatId, message_id = m.MessageId }).ToList();
+            }
+            else
+            {
+                payload["message_ids"] = items.Select(m => m.MessageId).ToList();
+            }
             if (!string.IsNullOrWhiteSpace(targetRoot))
             {
                 payload["root"] = targetRoot;
@@ -245,7 +289,10 @@ public sealed class TeldeckApiClient : IDisposable
             if (items.Count == 1 && !string.IsNullOrWhiteSpace(customFileName))
                 payload["file_name"] = customFileName.Trim();
 
-            using var doc = await PostJsonForDocAsync($"api/accounts/{Uri.EscapeDataString(localAccountId)}/chats/{chatId}/downloads", payload);
+            string endpoint = multiChat
+                ? $"api/accounts/{Uri.EscapeDataString(localAccountId)}/downloads"
+                : $"api/accounts/{Uri.EscapeDataString(localAccountId)}/chats/{distinctChats[0]}/downloads";
+            using var doc = await PostJsonForDocAsync(endpoint, payload);
             return doc.RootElement.TryGetProperty("created", out var c) ? c.GetInt32() : items.Count;
         }
         else
@@ -254,13 +301,17 @@ public sealed class TeldeckApiClient : IDisposable
             {
                 await SelectRemoteSubdirectoryAsync(remoteSubDir);
             }
-            var remoteItems = items.Select(m => new
+            var remoteItems = items.Select(m =>
             {
-                chat_id = chatId,
-                message_id = m.MessageId,
-                file_name = m.FileName,
-                expected_size = m.Size,
-                idempotency_key = $"{chatId}-{m.MessageId}-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}"
+                long cid = m.ChatId != 0 ? m.ChatId : chatId;
+                return new
+                {
+                    chat_id = cid,
+                    message_id = m.MessageId,
+                    file_name = m.FileName,
+                    expected_size = m.Size,
+                    idempotency_key = $"{cid}-{m.MessageId}-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}"
+                };
             }).ToList();
             var payload = new Dictionary<string, object?>
             {

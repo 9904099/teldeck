@@ -18,7 +18,7 @@ jobs:
 
       - name: Check LF line endings on shell & CGI scripts
         run: |
-          if grep -rnU $'\r' packaging/ clients/android/*.sh tests/*.sh Makefile Dockerfile compose.yaml; then
+          if grep -rnIU $'\r' packaging/ clients/android/*.sh tests/*.sh Makefile Dockerfile compose.yaml; then
             echo "CRLF line endings detected!" >&2
             exit 1
           fi

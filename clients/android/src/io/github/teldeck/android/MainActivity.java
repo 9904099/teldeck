@@ -27,7 +27,9 @@ import android.widget.Toast;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -48,7 +50,10 @@ public final class MainActivity extends Activity {
     private List<Models.ChatItem> chats = new ArrayList<>();
     private Models.ChatItem selectedChat;
     private List<Models.MediaItem> mediaList = new ArrayList<>();
-    private final Set<Long> checkedMediaIds = new HashSet<>();
+    private final Map<String, Models.MediaItem> checkedMediaMap = new LinkedHashMap<>();
+    private final Set<Long> mediaCheckedChatIds = new HashSet<>();
+    private boolean mediaAllChats = false;
+    private boolean mediaHideDownloaded = false;
     private int mediaTotal;
 
     // Top bar & live status strip
@@ -238,7 +243,9 @@ public final class MainActivity extends Activity {
         chats.clear();
         selectedChat = null;
         mediaList.clear();
-        checkedMediaIds.clear();
+        checkedMediaMap.clear();
+        mediaCheckedChatIds.clear();
+        mediaAllChats = false;
         updateNodePillAppearance();
         bootstrapActiveNode();
     }
@@ -683,56 +690,179 @@ public final class MainActivity extends Activity {
     }
 
     private void showChatMessagesDialog(Models.ChatItem chat) {
-        ioPool.execute(() -> {
-            client.triggerChatMediaSync(localAccountId, chat.id);
-            try {
-                List<Models.MessageItem> msgs = client.getMessages(localAccountId, chat.id);
-                uiHandler.post(() -> {
-                    ScrollView sv = new ScrollView(this);
-                    LinearLayout col = new LinearLayout(this);
-                    col.setOrientation(LinearLayout.VERTICAL);
-                    int p = UiKit.dp(this, 14);
-                    col.setPadding(p, p, p, p);
-                    col.setBackgroundColor(UiKit.BG_WINDOW);
+        final Map<String, Models.MediaItem> convChecked = new LinkedHashMap<>();
+        final boolean[] convMediaOnly = {false};
+        final boolean[] convHideDl = {false};
+        final List<Models.MessageItem> currentMsgs = new ArrayList<>();
 
-                    for (Models.MessageItem m : msgs) {
-                        LinearLayout c = UiKit.card(this);
-                        c.addView(UiKit.label(this, "#" + m.id + " " + m.sender, 11.5f, UiKit.TEXT_MUTED, false));
-                        if (!m.text.isEmpty()) {
-                            c.addView(UiKit.label(this, m.text, 13.5f, UiKit.TEXT_PRI, false));
-                        }
-                        if (m.hasMedia || !m.mediaName.isEmpty()) {
-                            Button dl = UiKit.button(this, "⬇ 下载 " + m.mediaName + " (" + Models.fmtBytes(m.mediaSize) + ")", "primary");
-                            dl.setOnClickListener(v -> {
-                                Models.MediaItem mi = new Models.MediaItem();
-                                mi.chatId = chat.id;
-                                mi.messageId = m.id;
-                                mi.fileName = m.mediaName;
-                                mi.mediaType = m.mediaType;
-                                mi.size = m.mediaSize;
-                                List<Models.MediaItem> one = new ArrayList<>();
-                                one.add(mi);
-                                showNewDownloadDialog(chat.id, one);
-                            });
-                            c.addView(dl);
-                        }
-                        col.addView(c);
-                    }
-                    sv.addView(col);
-                    new AlertDialog.Builder(this)
-                        .setTitle(chat.title)
-                        .setView(sv)
-                        .setPositiveButton("去媒体检索批量选", (d, w) -> { selectedChat = chat; switchTab("media"); })
-                        .setNegativeButton("关闭", null)
-                        .show();
-                });
-            } catch (Exception e) {
-                uiHandler.post(() -> toast("加载消息失败: " + e.getMessage()));
+        LinearLayout rootCol = new LinearLayout(this);
+        rootCol.setOrientation(LinearLayout.VERTICAL);
+        int p = UiKit.dp(this, 12);
+        rootCol.setPadding(p, p, p, p);
+        rootCol.setBackgroundColor(UiKit.BG_WINDOW);
+
+        LinearLayout filterBar = UiKit.row(this);
+        filterBar.setPadding(0, 0, 0, UiKit.dp(this, 6));
+        CheckBox onlyMediaBox = new CheckBox(this);
+        onlyMediaBox.setText("只看媒体");
+        onlyMediaBox.setTextColor(UiKit.TEXT_PRI);
+        filterBar.addView(onlyMediaBox);
+
+        CheckBox hideDlBox = new CheckBox(this);
+        hideDlBox.setText("过滤已下载");
+        hideDlBox.setTextColor(UiKit.TEXT_PRI);
+        filterBar.addView(hideDlBox);
+        rootCol.addView(filterBar);
+
+        LinearLayout actBar = UiKit.row(this);
+        actBar.setPadding(0, 0, 0, UiKit.dp(this, 8));
+        TextView selSummary = UiKit.label(this, "已选 0 个", 12f, UiKit.TEXT_SEC, true);
+        selSummary.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        actBar.addView(selSummary);
+
+        Button checkPageBtn = UiKit.button(this, "全选未下载", "secondary");
+        actBar.addView(checkPageBtn);
+        actBar.addView(UiKit.hSpacer(this, 6));
+
+        Button batchDlBtn = UiKit.button(this, "⬇ 批量下载", "primary");
+        actBar.addView(batchDlBtn);
+        rootCol.addView(actBar);
+
+        ScrollView sv = new ScrollView(this);
+        sv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 420)));
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(col);
+        rootCol.addView(sv);
+
+        final AlertDialog[] dlgRef = new AlertDialog[1];
+
+        Runnable renderMessages = () -> {
+            col.removeAllViews();
+            selSummary.setText("已选 " + convChecked.size() + " 个");
+            if (currentMsgs.isEmpty()) {
+                col.addView(UiKit.label(this, "当前筛选条件下暂无匹配消息。", 13f, UiKit.TEXT_SEC, false));
+                return;
             }
+            for (Models.MessageItem m : currentMsgs) {
+                LinearLayout c = UiKit.card(this);
+                c.addView(UiKit.label(this, "#" + m.id + " " + m.sender, 11.5f, UiKit.TEXT_MUTED, false));
+                if (!m.text.isEmpty()) {
+                    c.addView(UiKit.label(this, m.text, 13.5f, UiKit.TEXT_PRI, false));
+                }
+                if (m.hasMedia || !m.mediaName.isEmpty()) {
+                    Models.MediaItem mi = new Models.MediaItem();
+                    mi.chatId = chat.id;
+                    mi.messageId = m.id;
+                    mi.fileName = m.mediaName;
+                    mi.mediaType = m.mediaType;
+                    mi.size = m.mediaSize;
+                    mi.downloaded = m.mediaDownloaded;
+                    final String key = mi.uniqueKey();
+
+                    LinearLayout mRow = UiKit.row(this);
+                    mRow.setPadding(0, UiKit.dp(this, 6), 0, 0);
+                    CheckBox cb = new CheckBox(this);
+                    cb.setChecked(convChecked.containsKey(key));
+                    cb.setOnCheckedChangeListener((btn, isChecked) -> {
+                        if (isChecked) convChecked.put(key, mi);
+                        else convChecked.remove(key);
+                        selSummary.setText("已选 " + convChecked.size() + " 个");
+                    });
+                    mRow.addView(cb);
+
+                    String desc = mi.displayName() + " (" + Models.fmtBytes(m.mediaSize) + ")" + (m.mediaDownloaded ? " · ✓已下载" : "");
+                    TextView mLbl = UiKit.label(this, desc, 12.5f, m.mediaDownloaded ? UiKit.SUCCESS : UiKit.ACCENT, true);
+                    mLbl.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    mRow.addView(mLbl);
+
+                    Button dl = UiKit.button(this, "⬇", "primary");
+                    dl.setOnClickListener(v -> {
+                        List<Models.MediaItem> one = new ArrayList<>();
+                        one.add(mi);
+                        if (dlgRef[0] != null) dlgRef[0].dismiss();
+                        showNewDownloadDialog(chat.id, one);
+                    });
+                    mRow.addView(dl);
+                    c.addView(mRow);
+                }
+                col.addView(c);
+            }
+        };
+
+        Runnable reloadMessages = () -> {
+            col.removeAllViews();
+            col.addView(UiKit.label(this, "正在加载消息…", 13f, UiKit.TEXT_SEC, false));
+            ioPool.execute(() -> {
+                client.triggerChatMediaSync(localAccountId, chat.id);
+                try {
+                    List<Models.MessageItem> msgs = client.getMessages(localAccountId, chat.id, convMediaOnly[0], convHideDl[0], "");
+                    uiHandler.post(() -> {
+                        currentMsgs.clear();
+                        currentMsgs.addAll(msgs);
+                        renderMessages.run();
+                    });
+                } catch (Exception e) {
+                    uiHandler.post(() -> toast("加载消息失败: " + e.getMessage()));
+                }
+            });
+        };
+
+        onlyMediaBox.setOnCheckedChangeListener((b, chk) -> { convMediaOnly[0] = chk; reloadMessages.run(); });
+        hideDlBox.setOnCheckedChangeListener((b, chk) -> { convHideDl[0] = chk; reloadMessages.run(); });
+        checkPageBtn.setOnClickListener(v -> {
+            for (Models.MessageItem m : currentMsgs) {
+                if ((!m.hasMedia && m.mediaName.isEmpty()) || m.mediaDownloaded) continue;
+                Models.MediaItem mi = new Models.MediaItem();
+                mi.chatId = chat.id;
+                mi.messageId = m.id;
+                mi.fileName = m.mediaName;
+                mi.mediaType = m.mediaType;
+                mi.size = m.mediaSize;
+                convChecked.put(mi.uniqueKey(), mi);
+            }
+            renderMessages.run();
         });
+        batchDlBtn.setOnClickListener(v -> {
+            if (convChecked.isEmpty()) {
+                toast("请先勾选要下载的消息文件");
+                return;
+            }
+            List<Models.MediaItem> chosen = new ArrayList<>(convChecked.values());
+            if (dlgRef[0] != null) dlgRef[0].dismiss();
+            showNewDownloadDialog(chat.id, chosen);
+        });
+
+        dlgRef[0] = new AlertDialog.Builder(this)
+            .setTitle(chat.title)
+            .setView(rootCol)
+            .setPositiveButton("去媒体检索跨群选", (d, w) -> {
+                selectedChat = chat;
+                mediaAllChats = false;
+                mediaCheckedChatIds.clear();
+                mediaCheckedChatIds.add(chat.id);
+                switchTab("media");
+            })
+            .setNegativeButton("关闭", null)
+            .show();
+
+        reloadMessages.run();
     }
 
     // ═══════════════════ TAB 4: MEDIA SEARCH & BATCH DOWNLOAD ═══════════════════
+    private String getMediaChatButtonLabel() {
+        if (mediaAllChats) return "💬 对话：全部对话 (" + chats.size() + ") ▾";
+        if (mediaCheckedChatIds.size() == 1) {
+            long cid = mediaCheckedChatIds.iterator().next();
+            for (Models.ChatItem c : chats) {
+                if (c.id == cid) return "💬 对话：" + c.title + " ▾";
+            }
+            return "💬 对话：#" + cid + " ▾";
+        }
+        if (mediaCheckedChatIds.size() > 1) return "💬 对话：已勾选 " + mediaCheckedChatIds.size() + " 个对话 ▾";
+        return "💬 点击勾选要检索的对话 ▾";
+    }
+
     private View buildMediaTab() {
         ScrollView scroll = new ScrollView(this);
         LinearLayout wrap = new LinearLayout(this);
@@ -740,15 +870,18 @@ public final class MainActivity extends Activity {
         int p = UiKit.dp(this, 12);
         wrap.setPadding(p, p, p, p);
 
-        // Chat picker button
-        Button chatPickBtn = UiKit.button(this,
-            selectedChat == null ? "选择目标会话 ▾" : ("当前会话：" + selectedChat.title + " ▾"),
-            "active");
+        if (!mediaAllChats && mediaCheckedChatIds.isEmpty()) {
+            if (selectedChat != null) mediaCheckedChatIds.add(selectedChat.id);
+            else if (!chats.isEmpty()) mediaAllChats = true;
+        }
+
+        // Multi-Select Conversation Picker Button
+        Button chatPickBtn = UiKit.button(this, getMediaChatButtonLabel(), "active");
         wrap.addView(chatPickBtn);
 
         LinearLayout filterRow = UiKit.row(this);
-        filterRow.setPadding(0, UiKit.dp(this, 8), 0, UiKit.dp(this, 8));
-        EditText qBox = UiKit.input(this, "搜索媒体文件名…", false);
+        filterRow.setPadding(0, UiKit.dp(this, 8), 0, UiKit.dp(this, 4));
+        EditText qBox = UiKit.input(this, "搜索媒体文件名或描述…", false);
         qBox.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         filterRow.addView(qBox);
         filterRow.addView(UiKit.hSpacer(this, 6));
@@ -764,18 +897,32 @@ public final class MainActivity extends Activity {
         filterRow.addView(searchBtn);
         wrap.addView(filterRow);
 
-        // Batch bar
+        // Hide Downloaded + Batch Bar
+        LinearLayout optRow = UiKit.row(this);
+        optRow.setPadding(0, 0, 0, UiKit.dp(this, 6));
+        CheckBox hideDlChk = new CheckBox(this);
+        hideDlChk.setText("过滤已下载");
+        hideDlChk.setTextColor(UiKit.TEXT_PRI);
+        hideDlChk.setChecked(mediaHideDownloaded);
+        optRow.addView(hideDlChk);
+
+        TextView countLabel = UiKit.label(this, "  ·  已选 0 个", 12.5f, UiKit.TEXT_SEC, true);
+        countLabel.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        optRow.addView(countLabel);
+        wrap.addView(optRow);
+
         LinearLayout batchRow = UiKit.row(this);
         batchRow.setPadding(0, 0, 0, UiKit.dp(this, 8));
-        TextView countLabel = UiKit.label(this, "已选 0 个", 12.5f, UiKit.TEXT_SEC, true);
-        countLabel.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        batchRow.addView(countLabel);
+        Button selUndlBtn = UiKit.button(this, "全选未下载", "secondary");
+        batchRow.addView(selUndlBtn);
+        batchRow.addView(UiKit.hSpacer(this, 6));
 
-        Button selAllBtn = UiKit.button(this, "全选", "secondary");
-        batchRow.addView(selAllBtn);
+        Button clearSelBtn = UiKit.button(this, "清空", "secondary");
+        batchRow.addView(clearSelBtn);
         batchRow.addView(UiKit.hSpacer(this, 6));
 
         Button batchDlBtn = UiKit.button(this, "⬇ 批量下载所选…", "primary");
+        batchDlBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         batchRow.addView(batchDlBtn);
         wrap.addView(batchRow);
 
@@ -785,23 +932,25 @@ public final class MainActivity extends Activity {
 
         Runnable renderMedia = () -> {
             mediaRows.removeAllViews();
-            countLabel.setText("共 " + mediaTotal + " 项 · 已选 " + checkedMediaIds.size() + " 个");
+            boolean showChatBadge = mediaAllChats || mediaCheckedChatIds.size() > 1;
+            countLabel.setText("  ·  共 " + mediaTotal + " 项 · 已选 " + checkedMediaMap.size() + " 个");
             if (mediaList.isEmpty()) {
                 LinearLayout c = UiKit.card(this);
-                c.addView(UiKit.label(this, "当前会话暂无匹配媒体（首次进入会话后台正在自动同步索引，稍等几秒点搜索刷新）。", 13f, UiKit.TEXT_SEC, false));
+                c.addView(UiKit.label(this, "当前筛选暂无匹配媒体（首次进入会话后台自动同步索引，稍等几秒点搜索刷新）。", 13f, UiKit.TEXT_SEC, false));
                 mediaRows.addView(c);
                 return;
             }
             for (Models.MediaItem item : mediaList) {
                 LinearLayout card = UiKit.card(this);
                 LinearLayout row = UiKit.row(this);
+                final String key = item.uniqueKey();
 
                 CheckBox cb = new CheckBox(this);
-                cb.setChecked(checkedMediaIds.contains(item.messageId));
+                cb.setChecked(checkedMediaMap.containsKey(key));
                 cb.setOnCheckedChangeListener((btn, isChecked) -> {
-                    if (isChecked) checkedMediaIds.add(item.messageId);
-                    else checkedMediaIds.remove(item.messageId);
-                    countLabel.setText("共 " + mediaTotal + " 项 · 已选 " + checkedMediaIds.size() + " 个");
+                    if (isChecked) checkedMediaMap.put(key, item);
+                    else checkedMediaMap.remove(key);
+                    countLabel.setText("  ·  共 " + mediaTotal + " 项 · 已选 " + checkedMediaMap.size() + " 个");
                 });
                 row.addView(cb);
 
@@ -809,7 +958,11 @@ public final class MainActivity extends Activity {
                 info.setOrientation(LinearLayout.VERTICAL);
                 info.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                 info.addView(UiKit.label(this, item.displayName(), 13.5f, UiKit.TEXT_PRI, true));
-                String sub = item.mediaType.toUpperCase() + " · " + Models.fmtBytes(item.size) + (item.downloaded ? " · ✓已下载" : "");
+                String chatTag = "";
+                if (showChatBadge && item.chatTitle != null && !item.chatTitle.isEmpty()) {
+                    chatTag = "💬 " + item.chatTitle + " · ";
+                }
+                String sub = chatTag + item.mediaType.toUpperCase() + " · " + Models.fmtBytes(item.size) + (item.downloaded ? " · ✓已下载" : "");
                 info.addView(UiKit.label(this, sub, 11.5f, item.downloaded ? UiKit.SUCCESS : UiKit.TEXT_SEC, false));
                 row.addView(info);
 
@@ -826,17 +979,18 @@ public final class MainActivity extends Activity {
         };
 
         Runnable loadMediaFromServer = () -> {
-            if (selectedChat == null) return;
+            if (!mediaAllChats && mediaCheckedChatIds.isEmpty()) return;
             String q = qBox.getText().toString();
             String tp = typeValues[Math.max(0, typeSpinner.getSelectedItemPosition())];
+            String dlFilter = mediaHideDownloaded ? "false" : "";
+            List<Long> chatFilter = mediaAllChats ? null : new ArrayList<>(mediaCheckedChatIds);
             ioPool.execute(() -> {
                 try {
                     int[] totalHolder = new int[1];
-                    List<Models.MediaItem> res = client.getMedia(localAccountId, selectedChat.id, q, tp, 0, 80, totalHolder);
+                    List<Models.MediaItem> res = client.getMediaMulti(localAccountId, chatFilter, q, tp, dlFilter, 0, 80, totalHolder);
                     uiHandler.post(() -> {
                         mediaList = res;
                         mediaTotal = totalHolder[0];
-                        checkedMediaIds.clear();
                         renderMedia.run();
                     });
                 } catch (Exception e) {
@@ -845,40 +999,82 @@ public final class MainActivity extends Activity {
             });
         };
 
+        hideDlChk.setOnCheckedChangeListener((b, chk) -> {
+            mediaHideDownloaded = chk;
+            loadMediaFromServer.run();
+        });
+
         chatPickBtn.setOnClickListener(v -> {
             if (chats.isEmpty()) {
                 toast("请先在「对话」页同步会话列表");
                 return;
             }
             String[] names = new String[chats.size()];
-            for (int i = 0; i < chats.size(); i++) names[i] = "[" + chats.get(i).kindLabel() + "] " + chats.get(i).title;
+            boolean[] checked = new boolean[chats.size()];
+            for (int i = 0; i < chats.size(); i++) {
+                Models.ChatItem c = chats.get(i);
+                names[i] = "[" + c.kindLabel() + "] " + c.title;
+                checked[i] = mediaAllChats || mediaCheckedChatIds.contains(c.id);
+            }
             new AlertDialog.Builder(this)
-                .setTitle("选择会话")
-                .setItems(names, (d, which) -> {
-                    selectedChat = chats.get(which);
-                    chatPickBtn.setText("当前会话：" + selectedChat.title + " ▾");
-                    ioPool.execute(() -> client.triggerChatMediaSync(localAccountId, selectedChat.id));
+                .setTitle("勾选要检索的对话（可多选）")
+                .setMultiChoiceItems(names, checked, (d, which, isChecked) -> checked[which] = isChecked)
+                .setNeutralButton("全选全部对话", (d, w) -> {
+                    mediaAllChats = true;
+                    mediaCheckedChatIds.clear();
+                    chatPickBtn.setText(getMediaChatButtonLabel());
+                    for (int i = 0; i < Math.min(3, chats.size()); i++) {
+                        final long cid = chats.get(i).id;
+                        ioPool.execute(() -> client.triggerChatMediaSync(localAccountId, cid));
+                    }
+                    loadMediaFromServer.run();
+                })
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确定检索", (d, w) -> {
+                    mediaCheckedChatIds.clear();
+                    for (int i = 0; i < chats.size(); i++) {
+                        if (checked[i]) mediaCheckedChatIds.add(chats.get(i).id);
+                    }
+                    if (mediaCheckedChatIds.isEmpty()) {
+                        toast("请至少勾选 1 个对话，或点「全选全部对话」");
+                        return;
+                    }
+                    mediaAllChats = (chats.size() > 1 && mediaCheckedChatIds.size() == chats.size());
+                    if (mediaCheckedChatIds.size() == 1) {
+                        long onlyId = mediaCheckedChatIds.iterator().next();
+                        for (Models.ChatItem c : chats) if (c.id == onlyId) selectedChat = c;
+                    }
+                    chatPickBtn.setText(getMediaChatButtonLabel());
+                    int synced = 0;
+                    for (Long cid : mediaCheckedChatIds) {
+                        if (synced++ >= 5) break;
+                        final long targetId = cid;
+                        ioPool.execute(() -> client.triggerChatMediaSync(localAccountId, targetId));
+                    }
                     loadMediaFromServer.run();
                 })
                 .show();
         });
 
         searchBtn.setOnClickListener(v -> loadMediaFromServer.run());
-        selAllBtn.setOnClickListener(v -> {
-            for (Models.MediaItem m : mediaList) checkedMediaIds.add(m.messageId);
+        selUndlBtn.setOnClickListener(v -> {
+            for (Models.MediaItem m : mediaList) {
+                if (!m.downloaded) checkedMediaMap.put(m.uniqueKey(), m);
+            }
+            renderMedia.run();
+        });
+        clearSelBtn.setOnClickListener(v -> {
+            checkedMediaMap.clear();
             renderMedia.run();
         });
         batchDlBtn.setOnClickListener(v -> {
-            if (selectedChat == null) return;
-            List<Models.MediaItem> chosen = new ArrayList<>();
-            for (Models.MediaItem m : mediaList) {
-                if (checkedMediaIds.contains(m.messageId)) chosen.add(m);
-            }
-            if (chosen.isEmpty()) {
+            if (checkedMediaMap.isEmpty()) {
                 toast("请先勾选要下载的媒体文件");
                 return;
             }
-            showNewDownloadDialog(selectedChat.id, chosen);
+            List<Models.MediaItem> chosen = new ArrayList<>(checkedMediaMap.values());
+            long fallbackChat = chosen.get(0).chatId != 0L ? chosen.get(0).chatId : (selectedChat != null ? selectedChat.id : 0L);
+            showNewDownloadDialog(fallbackChat, chosen);
         });
 
         loadMediaFromServer.run();
@@ -957,6 +1153,7 @@ public final class MainActivity extends Activity {
                         int created = client.enqueueDownloads(localAccountId, chatId, items, folder, def, customName, flat, prio);
                         if (isLocal && def && !folder.isEmpty()) nodeStore.setLocalSaveDir(folder);
                         uiHandler.post(() -> {
+                            for (Models.MediaItem m : items) checkedMediaMap.remove(m.uniqueKey());
                             toast("已添加 " + created + " 个下载任务！");
                             switchTab("queue");
                             pollWorkspaceInBackground();

@@ -167,3 +167,153 @@ func TestRemoteClientCanBrowseChatsMediaSubdirectoriesAndEnqueueWithoutLocalTele
 		t.Fatalf("unexpected remote task target: %+v err=%v", tasks, err)
 	}
 }
+
+func TestMultiChatMediaSearchDownloadedFilterConversationFilterAndCrossChatBatchEnqueue(t *testing.T) {
+	dir := t.TempDir()
+	cat, err := catalog.Open(filepath.Join(dir, "state.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := queue.Open(filepath.Join(dir, "state.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteStore, err := remote.Open(filepath.Join(dir, "state.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { remoteStore.Close(); q.Close(); cat.Close() })
+
+	ctx := context.Background()
+	now := time.Now().UTC()
+	if err := cat.UpsertChats(ctx, []catalog.Chat{
+		{AccountID: "primary", ID: 101, Kind: "channel", Title: "纪录片频道"},
+		{AccountID: "primary", ID: 202, Kind: "group", Title: "无损音乐群"},
+		{AccountID: "primary", ID: 303, Kind: "channel", Title: "其他归档"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cat.UpsertMedia(ctx, []catalog.Media{
+		{AccountID: "primary", ChatID: 101, MessageID: 11, FileName: "planet_ep1.mkv", MIMEType: "video/x-matroska", MediaType: "video", Size: 2048, Date: now, LocationType: "document", FileID: 10111},
+		{AccountID: "primary", ChatID: 101, MessageID: 12, FileName: "planet_ep2_done.mkv", MIMEType: "video/x-matroska", MediaType: "video", Size: 2048, Date: now.Add(time.Second), LocationType: "document", FileID: 10112},
+		{AccountID: "primary", ChatID: 202, MessageID: 21, FileName: "symphony.flac", MIMEType: "audio/flac", MediaType: "audio", Size: 1024, Date: now.Add(2 * time.Second), LocationType: "document", FileID: 20221},
+		{AccountID: "primary", ChatID: 303, MessageID: 31, FileName: "ignored.zip", MIMEType: "application/zip", MediaType: "archive", Size: 512, Date: now.Add(3 * time.Second), LocationType: "document", FileID: 30331},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cat.SetDownloaded(ctx, "primary", 101, 12, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := cat.UpsertMessages(ctx, []catalog.Message{
+		{AccountID: "primary", ChatID: 101, ID: 10, Date: now.Add(-time.Second), Text: "纯文本通知"},
+		{AccountID: "primary", ChatID: 101, ID: 11, Date: now, Text: "第一集 4K"},
+		{AccountID: "primary", ChatID: 101, ID: 12, Date: now.Add(time.Second), Text: "第二集 已下载"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	downloadRoot := filepath.Join(dir, "downloads")
+	if err := os.MkdirAll(downloadRoot, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	h := NewApp(Dependencies{
+		Queue:       q,
+		Catalog:     cat,
+		Remote:      remoteStore,
+		Telegram:    &fakeTelegram{state: tgclient.State{AccountID: "primary", Status: "authorized", UserID: 10001}},
+		Scheduler:   &fakeScheduler{},
+		DownloadDir: downloadRoot,
+		Info:        Info{Version: "2.2.0", NodeName: "飞牛 NAS"},
+	})
+
+	// 1. Multi-chat media search + downloaded=false excludes downloaded items & unselected chats and returns chat_title.
+	mediaRes := requestJSON(t, h, http.MethodGet, "/api/accounts/primary/media?chats=101,202&downloaded=false", nil)
+	if mediaRes.Code != http.StatusOK {
+		t.Fatalf("multi-chat media status=%d body=%s", mediaRes.Code, mediaRes.Body.String())
+	}
+	var mediaPayload struct {
+		Items []catalog.Media `json:"items"`
+		Total int             `json:"total"`
+	}
+	if err := json.Unmarshal(mediaRes.Body.Bytes(), &mediaPayload); err != nil {
+		t.Fatal(err)
+	}
+	if len(mediaPayload.Items) != 2 || mediaPayload.Total != 2 {
+		t.Fatalf("expected 2 undownloaded items across chats 101 & 202, got %d/%d: %+v", len(mediaPayload.Items), mediaPayload.Total, mediaPayload.Items)
+	}
+	for _, it := range mediaPayload.Items {
+		if it.Downloaded || it.ChatID == 303 || it.ChatTitle == "" {
+			t.Fatalf("unexpected media item in filtered multi-chat result: %+v", it)
+		}
+	}
+
+	// 2. Conversation message filtering: media_only=true & downloaded=false leaves only message 11.
+	msgRes := requestJSON(t, h, http.MethodGet, "/api/accounts/primary/chats/101/messages?media_only=true&downloaded=false&q=第一集", nil)
+	if msgRes.Code != http.StatusOK {
+		t.Fatalf("filtered messages status=%d body=%s", msgRes.Code, msgRes.Body.String())
+	}
+	var msgPayload struct {
+		Items []catalog.Message `json:"items"`
+		Total int               `json:"total"`
+	}
+	if err := json.Unmarshal(msgRes.Body.Bytes(), &msgPayload); err != nil {
+		t.Fatal(err)
+	}
+	if len(msgPayload.Items) != 1 || msgPayload.Total != 1 || msgPayload.Items[0].ID != 11 || msgPayload.Items[0].Media == nil {
+		t.Fatalf("expected only undownloaded media message 11, got: %+v", msgPayload)
+	}
+
+	// 3. Cross-chat selection, summary, and batch download enqueue.
+	selRes := requestJSON(t, h, http.MethodPost, "/api/accounts/primary/media/selection", map[string]any{
+		"selected": true,
+		"items": []map[string]any{
+			{"chat_id": 101, "message_id": 11},
+			{"chat_id": 202, "message_id": 21},
+		},
+	})
+	if selRes.Code != http.StatusOK {
+		t.Fatalf("cross-chat selection status=%d body=%s", selRes.Code, selRes.Body.String())
+	}
+	sumRes := requestJSON(t, h, http.MethodGet, "/api/accounts/primary/media/selection/summary?chats=101,202&preview=1", nil)
+	if sumRes.Code != http.StatusOK || !strings.Contains(sumRes.Body.String(), `"count":2`) {
+		t.Fatalf("cross-chat summary status=%d body=%s", sumRes.Code, sumRes.Body.String())
+	}
+	enqRes := requestJSON(t, h, http.MethodPost, "/api/accounts/primary/downloads", map[string]any{
+		"items": []map[string]any{
+			{"chat_id": 101, "message_id": 11},
+			{"chat_id": 202, "message_id": 21},
+		},
+		"flat": true,
+	})
+	if enqRes.Code != http.StatusCreated {
+		t.Fatalf("cross-chat enqueue status=%d body=%s", enqRes.Code, enqRes.Body.String())
+	}
+	tasks, err := q.List(ctx)
+	if err != nil || len(tasks) != 2 {
+		t.Fatalf("expected 2 queued cross-chat tasks, got %d err=%v", len(tasks), err)
+	}
+
+	// 4. Remote endpoint parity for multi-chat media search and message filtering.
+	pairRes := requestJSON(t, h, http.MethodPost, "/api/device-pairings", map[string]string{"account_id": "primary"})
+	var pairing remote.Pairing
+	_ = json.Unmarshal(pairRes.Body.Bytes(), &pairing)
+	claimRes := requestJSON(t, h, http.MethodPost, "/api/device-pairings/claim", map[string]any{"code": pairing.Code, "name": "WinClient"})
+	var claimed struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(claimRes.Body.Bytes(), &claimed)
+
+	reqRemote := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+claimed.Token)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	if r := reqRemote("/api/remote/media?chats=101,202&downloaded=false"); r.Code != http.StatusOK || strings.Contains(r.Body.String(), "planet_ep2_done.mkv") || !strings.Contains(r.Body.String(), "纪录片频道") {
+		t.Fatalf("remote multi-chat media status=%d body=%s", r.Code, r.Body.String())
+	}
+	if r := reqRemote("/api/remote/chats/101/messages?media_only=true&downloaded=false"); r.Code != http.StatusOK || strings.Contains(r.Body.String(), "纯文本通知") || strings.Contains(r.Body.String(), "planet_ep2_done.mkv") {
+		t.Fatalf("remote filtered messages status=%d body=%s", r.Code, r.Body.String())
+	}
+}

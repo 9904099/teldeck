@@ -9,7 +9,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Teldeck</AssemblyName>
     <RootNamespace>Teldeck.Desktop</RootNamespace>
-    <Version>2.1.4</Version>
+    <Version>2.2.0</Version>
     <Product>Teldeck Desktop</Product>
     <Company>Teldeck Open Source</Company>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>

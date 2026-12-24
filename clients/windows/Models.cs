@@ -135,6 +135,7 @@ public sealed class MediaItem
 {
     [JsonPropertyName("account_id")] public string AccountId { get; set; } = "";
     [JsonPropertyName("chat_id")] public long ChatId { get; set; }
+    [JsonPropertyName("chat_title")] public string ChatTitle { get; set; } = "";
     [JsonPropertyName("message_id")] public long MessageId { get; set; }
     [JsonPropertyName("file_name")] public string FileName { get; set; } = "";
     [JsonPropertyName("mime_type")] public string MimeType { get; set; } = "";
@@ -144,6 +145,7 @@ public sealed class MediaItem
     [JsonPropertyName("downloaded")] public bool Downloaded { get; set; }
 
     public string DisplayName => string.IsNullOrWhiteSpace(FileName) ? $"message-{MessageId}.bin" : FileName;
+    public string UniqueKey => $"{ChatId}:{MessageId}";
 }
 
 public sealed class MediaPage

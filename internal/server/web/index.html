@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <title>Teldeck</title>
-  <link rel="stylesheet" href="/app.css?v=2.1.4"><link rel="stylesheet" href="/conversation.css?v=2.1.4"><link rel="stylesheet" href="/library.css?v=2.1.4"><link rel="stylesheet" href="/devices.css?v=2.1.4">
+  <link rel="stylesheet" href="/app.css?v=2.2.0"><link rel="stylesheet" href="/conversation.css?v=2.2.0"><link rel="stylesheet" href="/library.css?v=2.2.0"><link rel="stylesheet" href="/devices.css?v=2.2.0">
 </head>
 <body>
 <div id="notice" role="status" aria-live="polite"></div>
@@ -93,6 +93,13 @@
               </div>
             </div>
             <div id="conversation-view" class="conv-body">
+              <div class="conv-filter-bar" id="conv-filter-bar" aria-label="对话消息筛选与批量勾选">
+                <button id="conv-media-only" class="chip" type="button" aria-pressed="false">只看含媒体</button>
+                <button id="conv-hide-downloaded" class="chip" type="button" aria-pressed="false">过滤已下载</button>
+                <input id="conv-search" class="input sm conv-search-input" type="search" placeholder="筛选本对话消息或文件名…" autocomplete="off">
+                <div class="spacer"></div>
+                <button id="conv-select-page" class="btn sm" type="button">勾选本页媒体</button>
+              </div>
               <div id="conversation-timeline" class="conversation-timeline"><div class="empty">选择左侧会话后查看对话</div></div>
               <div class="pager">
                 <button id="older-messages" class="btn sm" type="button">更早消息</button>
@@ -127,11 +134,30 @@
           <span id="queue-result" role="status" aria-live="polite"></span>
         </div>
         <div class="filters" id="media-filters">
+          <div class="chat-multi-picker" id="media-chat-picker-wrap">
+            <button id="media-chat-picker-btn" class="btn sm" type="button" aria-expanded="false" title="勾选一个或多个对话跨群检索媒体">💬 对话：当前会话 &#9662;</button>
+            <div id="media-chat-picker-panel" class="chat-multi-panel hidden" role="dialog" aria-label="勾选要检索的对话">
+              <div class="chat-multi-head">
+                <input id="media-chat-picker-search" class="input sm" type="search" placeholder="搜索对话名称…" autocomplete="off">
+                <div class="chat-multi-actions">
+                  <button id="media-chat-pick-all" class="btn sm" type="button">全选全部对话</button>
+                  <button id="media-chat-pick-current" class="btn sm" type="button">仅当前会话</button>
+                  <button id="media-chat-pick-clear" class="btn sm" type="button">清空</button>
+                </div>
+              </div>
+              <div id="media-chat-picker-list" class="chat-multi-list"></div>
+              <div class="chat-multi-foot">
+                <span id="media-chat-picker-count" class="muted">跟随当前会话</span>
+                <button id="media-chat-picker-apply" class="btn sm primary" type="button">应用筛选</button>
+              </div>
+            </div>
+          </div>
           <div class="media-search-bar">
             <input id="media-search" class="input" placeholder="文件名或消息正文（模糊匹配）">
             <button id="media-filter-toggle" class="btn sm mobile-filter-toggle" type="button" aria-expanded="false">筛选 &#9662;</button>
           </div>
           <select id="media-type" class="select"><option value="">全部媒体</option><option value="video">视频</option><option value="photo">图片</option><option value="document">文件</option><option value="audio">音频</option><option value="voice">语音</option><option value="round_video">圆形视频</option><option value="gif">GIF</option><option value="sticker">贴纸</option></select>
+          <button id="media-hide-downloaded" class="chip" type="button" aria-pressed="false" title="一键隐藏已下载完的媒体">过滤已下载</button>
           <select id="download-state" class="select"><option value="">全部状态</option><option value="false">未下载</option><option value="true">已下载</option></select>
           <label class="size-filter" aria-label="最小大小"><input id="min-size" class="input" type="number" min="0" step="any" placeholder="最小大小"><select id="min-size-unit" class="select"><option value="1">B</option><option value="1024">K</option><option value="1048576" selected>M</option><option value="1073741824">G</option></select></label>
           <label class="size-filter" aria-label="最大大小"><input id="max-size" class="input" type="number" min="0" step="any" placeholder="最大大小"><select id="max-size-unit" class="select"><option value="1">B</option><option value="1024">K</option><option value="1048576" selected>M</option><option value="1073741824">G</option></select></label>
@@ -582,6 +608,6 @@
 
 <div id="xl-ctx-backdrop" class="xl-ctx-backdrop hidden" aria-hidden="true"></div>
 <div id="xl-ctx-menu" class="xl-ctx-menu hidden" role="menu" aria-label="任务右键菜单"></div>
-<script type="module" src="/fnos.js?v=2.1.4"></script><script src="/app.js?v=2.1.4"></script>
+<script type="module" src="/fnos.js?v=2.2.0"></script><script src="/app.js?v=2.2.0"></script>
 </body>
 </html>

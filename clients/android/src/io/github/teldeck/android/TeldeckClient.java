@@ -235,9 +235,17 @@ public final class TeldeckClient {
     }
 
     public List<Models.MessageItem> getMessages(String localAccountId, long chatId) throws Exception {
+        return getMessages(localAccountId, chatId, false, false, "");
+    }
+
+    public List<Models.MessageItem> getMessages(String localAccountId, long chatId, boolean mediaOnly, boolean hideDownloaded, String query) throws Exception {
+        StringBuilder qs = new StringBuilder("?limit=80");
+        if (mediaOnly) qs.append("&media_only=true");
+        if (hideDownloaded) qs.append("&downloaded=false");
+        if (query != null && !query.trim().isEmpty()) qs.append("&q=").append(enc(query.trim()));
         String path = profile.isLocal()
-            ? ("/api/accounts/" + enc(localAccountId) + "/chats/" + chatId + "/messages?limit=60")
-            : ("/api/remote/chats/" + chatId + "/messages?limit=60");
+            ? ("/api/accounts/" + enc(localAccountId) + "/chats/" + chatId + "/messages" + qs)
+            : ("/api/remote/chats/" + chatId + "/messages" + qs);
         JSONObject page = new JSONObject(request("GET", path, null));
         JSONArray arr = page.optJSONArray("items");
         List<Models.MessageItem> out = new ArrayList<>();
@@ -256,6 +264,7 @@ public final class TeldeckClient {
                 m.mediaName = media.optString("file_name", "message-" + m.id + ".bin");
                 m.mediaType = media.optString("media_type", "");
                 m.mediaSize = media.optLong("size", 0L);
+                m.mediaDownloaded = media.optBoolean("downloaded", false);
             }
             out.add(m);
         }
@@ -263,12 +272,44 @@ public final class TeldeckClient {
     }
 
     public List<Models.MediaItem> getMedia(String localAccountId, long chatId, String query, String typeFilter, int offset, int limit, int[] outTotal) throws Exception {
+        List<Long> one = new ArrayList<>(1);
+        one.add(chatId);
+        return getMediaMulti(localAccountId, one, query, typeFilter, "", offset, limit, outTotal);
+    }
+
+    public List<Models.MediaItem> getMediaMulti(
+            String localAccountId,
+            List<Long> chatIds,
+            String query,
+            String typeFilter,
+            String downloadedFilter,
+            int offset,
+            int limit,
+            int[] outTotal) throws Exception {
         StringBuilder qs = new StringBuilder("?offset=").append(offset).append("&limit=").append(limit);
+        boolean singleChat = (chatIds != null && chatIds.size() == 1);
+        long fallbackChatId = singleChat ? chatIds.get(0) : 0L;
+        if (!singleChat && chatIds != null && chatIds.size() > 1) {
+            StringBuilder cs = new StringBuilder();
+            for (int i = 0; i < chatIds.size(); i++) {
+                if (i > 0) cs.append(",");
+                cs.append(chatIds.get(i));
+            }
+            qs.append("&chats=").append(cs);
+        }
         if (query != null && !query.trim().isEmpty()) qs.append("&q=").append(enc(query.trim()));
         if (typeFilter != null && !typeFilter.isEmpty() && !"all".equals(typeFilter)) qs.append("&type=").append(enc(typeFilter));
-        String path = profile.isLocal()
-            ? ("/api/accounts/" + enc(localAccountId) + "/chats/" + chatId + "/media" + qs)
-            : ("/api/remote/chats/" + chatId + "/media" + qs);
+        if ("true".equals(downloadedFilter) || "false".equals(downloadedFilter)) qs.append("&downloaded=").append(downloadedFilter);
+        String path;
+        if (singleChat) {
+            path = profile.isLocal()
+                ? ("/api/accounts/" + enc(localAccountId) + "/chats/" + fallbackChatId + "/media" + qs)
+                : ("/api/remote/chats/" + fallbackChatId + "/media" + qs);
+        } else {
+            path = profile.isLocal()
+                ? ("/api/accounts/" + enc(localAccountId) + "/media" + qs)
+                : ("/api/remote/media" + qs);
+        }
         JSONObject page = new JSONObject(request("GET", path, null));
         if (outTotal != null && outTotal.length > 0) outTotal[0] = page.optInt("total", 0);
         JSONArray arr = page.optJSONArray("items");
@@ -277,7 +318,8 @@ public final class TeldeckClient {
         for (int i = 0; i < arr.length(); i++) {
             JSONObject o = arr.getJSONObject(i);
             Models.MediaItem m = new Models.MediaItem();
-            m.chatId = o.optLong("chat_id", chatId);
+            m.chatId = o.optLong("chat_id", fallbackChatId);
+            m.chatTitle = o.optString("chat_title", "");
             m.messageId = o.optLong("message_id", 0L);
             m.fileName = o.optString("file_name", "");
             m.mediaType = o.optString("media_type", "");
@@ -349,10 +391,30 @@ public final class TeldeckClient {
                 rReq.put("create", true);
                 request("POST", "/api/download-directories/roots", rReq.toString());
             }
+            long singleChatId = 0L;
+            boolean multiChat = false;
+            for (Models.MediaItem m : items) {
+                long cid = m.chatId != 0L ? m.chatId : chatId;
+                if (singleChatId == 0L) singleChatId = cid;
+                else if (singleChatId != cid) multiChat = true;
+            }
+            if (singleChatId == 0L) multiChat = true;
+
             JSONObject req = new JSONObject();
-            JSONArray mids = new JSONArray();
-            for (Models.MediaItem m : items) mids.put(m.messageId);
-            req.put("message_ids", mids);
+            if (multiChat) {
+                JSONArray refs = new JSONArray();
+                for (Models.MediaItem m : items) {
+                    JSONObject ref = new JSONObject();
+                    ref.put("chat_id", m.chatId != 0L ? m.chatId : chatId);
+                    ref.put("message_id", m.messageId);
+                    refs.put(ref);
+                }
+                req.put("items", refs);
+            } else {
+                JSONArray mids = new JSONArray();
+                for (Models.MediaItem m : items) mids.put(m.messageId);
+                req.put("message_ids", mids);
+            }
             if (targetFolder != null && !targetFolder.trim().isEmpty()) {
                 req.put("root", targetFolder.trim());
                 req.put("directory", "");
@@ -363,7 +425,10 @@ public final class TeldeckClient {
             if (items.size() == 1 && customFileName != null && !customFileName.trim().isEmpty()) {
                 req.put("file_name", customFileName.trim());
             }
-            JSONObject res = new JSONObject(request("POST", "/api/accounts/" + enc(localAccountId) + "/chats/" + chatId + "/downloads", req.toString()));
+            String endpoint = multiChat
+                ? ("/api/accounts/" + enc(localAccountId) + "/downloads")
+                : ("/api/accounts/" + enc(localAccountId) + "/chats/" + singleChatId + "/downloads");
+            JSONObject res = new JSONObject(request("POST", endpoint, req.toString()));
             return res.optInt("created", items.size());
         } else {
             if (saveDefault && targetFolder != null) {
@@ -373,12 +438,13 @@ public final class TeldeckClient {
             JSONArray arr = new JSONArray();
             long ts = System.currentTimeMillis();
             for (Models.MediaItem m : items) {
+                long cid = m.chatId != 0L ? m.chatId : chatId;
                 JSONObject it = new JSONObject();
-                it.put("chat_id", chatId);
+                it.put("chat_id", cid);
                 it.put("message_id", m.messageId);
                 it.put("file_name", m.displayName());
                 it.put("expected_size", m.size);
-                it.put("idempotency_key", chatId + "-" + m.messageId + "-" + ts);
+                it.put("idempotency_key", cid + "-" + m.messageId + "-" + ts);
                 arr.put(it);
             }
             req.put("items", arr);

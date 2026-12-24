@@ -2,6 +2,16 @@
 
 All notable changes to **Teldeck** are documented in this file.
 
+## [2.2.0] - 2026-12-24
+
+### Added
+- **媒体检索新增一键「过滤已下载」与「对话多选勾选筛选」（飞牛 Web / Windows / Android 三端同步）**:
+  - 媒体检索工具栏新增一键「过滤已下载」开关（`downloaded=false`），点击即刷新并自动隐藏已完成下载的媒体条目；所有已下载媒体展示醒目的 `✓ 已下载` 标记。
+  - 媒体检索新增「对话多选勾选器」，支持勾选任意一个、多个或全部对话联合检索（`GET /api/accounts/{account}/media?chats=...` 与 `GET /api/remote/media?chats=...`），结果条目自动标注 `💬 所属对话标题`，支持一键「全选当前未下载」与跨对话批量新建下载（`POST /api/accounts/{account}/downloads`）。
+- **对话浏览新增「消息筛选 + 多选勾选批量下载」（飞牛 Web / Windows / Android 三端同步）**:
+  - 对话浏览消息流顶部新增「只看含媒体」「过滤已下载」、关键词实时搜索与「勾选本页未下载」快捷按钮（`GET .../chats/{chat}/messages?media_only=true&downloaded=false&q=...`）。
+  - Windows 与 Android 原生端对话浏览消息流补齐媒体消息复选框与一键批量新建下载流程。
+
 ## [2.1.4] - 2026-12-23
 
 ### Fixed

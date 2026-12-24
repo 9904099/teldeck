@@ -152,6 +152,56 @@ func registerDownloadTuningRoutes(mux *http.ServeMux, deps Dependencies) {
 		}
 		writeJSON(w, http.StatusOK, overview)
 	})
+	mux.HandleFunc("GET /api/accounts/{account}/media/selection/summary", func(w http.ResponseWriter, r *http.Request) {
+		accountID := r.PathValue("account")
+		chatIDs, err := parseChatIDsParam(r.URL.Query().Get("chats"))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		if r.URL.Query().Get("preview") == "1" {
+			items, listErr := deps.Catalog.ListSelectedChats(r.Context(), accountID, chatIDs)
+			if listErr != nil {
+				writeError(w, http.StatusInternalServerError, listErr)
+				return
+			}
+			var totalBytes int64
+			type previewItem struct {
+				ChatID    int64  `json:"chat_id"`
+				ChatTitle string `json:"chat_title,omitempty"`
+				MessageID int64  `json:"message_id"`
+				FileName  string `json:"file_name"`
+				Size      int64  `json:"size"`
+				MediaType string `json:"media_type"`
+			}
+			limit := 50
+			if len(items) < limit {
+				limit = len(items)
+			}
+			preview := make([]previewItem, 0, limit)
+			for i, m := range items {
+				totalBytes += m.Size
+				if i < limit {
+					preview = append(preview, previewItem{
+						ChatID:    m.ChatID,
+						ChatTitle: m.ChatTitle,
+						MessageID: m.MessageID,
+						FileName:  safeFileName(m.FileName, m.MessageID),
+						Size:      m.Size,
+						MediaType: m.MediaType,
+					})
+				}
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"count": len(items), "bytes": totalBytes, "items": preview})
+			return
+		}
+		count, bytes, err := deps.Catalog.SelectedSummaryChats(r.Context(), accountID, chatIDs)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]int64{"count": count, "bytes": bytes})
+	})
 	mux.HandleFunc("GET /api/accounts/{account}/chats/{chat}/selection/summary", func(w http.ResponseWriter, r *http.Request) {
 		chatID, ok := pathInt64(w, r, "chat")
 		if !ok {

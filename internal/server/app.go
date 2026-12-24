@@ -350,17 +350,7 @@ func NewApp(deps Dependencies) *App {
 		if !ok {
 			return
 		}
-		q := catalog.MessageQuery{AccountID: r.PathValue("account"), ChatID: chatID, Limit: 100}
-		var err error
-		if raw := r.URL.Query().Get("offset"); raw != "" {
-			q.Offset, err = strconv.Atoi(raw)
-		}
-		if err == nil && r.URL.Query().Get("limit") != "" {
-			q.Limit, err = strconv.Atoi(r.URL.Query().Get("limit"))
-		}
-		if err == nil && r.URL.Query().Get("topic_id") != "" {
-			q.TopicID, err = strconv.ParseInt(r.URL.Query().Get("topic_id"), 10, 64)
-		}
+		q, err := parseMessageQuery(r, r.PathValue("account"), chatID)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
@@ -402,6 +392,67 @@ func NewApp(deps Dependencies) *App {
 			return
 		}
 		writeJSON(w, http.StatusOK, conversationSyncs.status(r.PathValue("account"), chatID))
+	})
+	mux.HandleFunc("GET /api/accounts/{account}/media", func(w http.ResponseWriter, r *http.Request) {
+		q, err := mediaQuery(r, 0)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		items, total, err := deps.Catalog.SearchMedia(r.Context(), q)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": total, "offset": q.Offset, "limit": q.Limit})
+	})
+	mux.HandleFunc("POST /api/accounts/{account}/media/selection", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Selected   bool                `json:"selected"`
+			Items      *[]catalog.MediaRef `json:"items"`
+			ChatIDs    []int64             `json:"chats"`
+			Query      string              `json:"q"`
+			Types      []string            `json:"types"`
+			TopicID    int64               `json:"topic_id"`
+			Downloaded *bool               `json:"downloaded"`
+			MinSize    int64               `json:"min_size"`
+			MaxSize    int64               `json:"max_size"`
+			DateFrom   time.Time           `json:"date_from"`
+			DateTo     time.Time           `json:"date_to"`
+		}
+		if !decodeJSON(w, r, &body) {
+			return
+		}
+		accountID := r.PathValue("account")
+		var (
+			n   int64
+			err error
+		)
+		if body.Items != nil {
+			n, err = deps.Catalog.SetSelectedRefs(r.Context(), accountID, *body.Items, body.Selected)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, err)
+				return
+			}
+		} else {
+			n, err = deps.Catalog.SelectMatching(r.Context(), catalog.MediaQuery{
+				AccountID:  accountID,
+				ChatIDs:    body.ChatIDs,
+				TopicID:    body.TopicID,
+				Query:      body.Query,
+				Types:      body.Types,
+				Downloaded: body.Downloaded,
+				MinSize:    body.MinSize,
+				MaxSize:    body.MaxSize,
+				DateFrom:   body.DateFrom,
+				DateTo:     body.DateTo,
+			}, body.Selected)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err)
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]int64{"updated": n})
 	})
 	mux.HandleFunc("GET /api/accounts/{account}/chats/{chat}/media", func(w http.ResponseWriter, r *http.Request) {
 		chatID, ok := pathInt64(w, r, "chat")
@@ -511,17 +562,19 @@ func NewApp(deps Dependencies) *App {
 		}
 		writeJSON(w, http.StatusOK, map[string]int64{"updated": n})
 	})
-	mux.HandleFunc("POST /api/accounts/{account}/chats/{chat}/downloads", func(w http.ResponseWriter, r *http.Request) {
+	enqueueForAccount := func(w http.ResponseWriter, r *http.Request, defaultChatID int64, hasDefaultChat bool) {
 		var body struct {
-			MessageIDs     []int64 `json:"message_ids"`
-			Root           string  `json:"root"`
-			Directory      *string `json:"directory"`
-			SaveAsDefault  bool    `json:"save_as_default"`
-			FileName       string  `json:"file_name"`
-			Flat           bool    `json:"flat"`
-			StartPaused    bool    `json:"start_paused"`
-			Prioritize     bool    `json:"prioritize"`
-			ClearSelection bool    `json:"clear_selection"`
+			MessageIDs     []int64            `json:"message_ids"`
+			Items          []catalog.MediaRef `json:"items"`
+			ChatIDs        []int64            `json:"chats"`
+			Root           string             `json:"root"`
+			Directory      *string            `json:"directory"`
+			SaveAsDefault  bool               `json:"save_as_default"`
+			FileName       string             `json:"file_name"`
+			Flat           bool               `json:"flat"`
+			StartPaused    bool               `json:"start_paused"`
+			Prioritize     bool               `json:"prioritize"`
+			ClearSelection bool               `json:"clear_selection"`
 		}
 		if r.Body != nil {
 			r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
@@ -550,16 +603,39 @@ func NewApp(deps Dependencies) *App {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		chatID, ok := pathInt64(w, r, "chat")
-		if !ok {
-			return
-		}
 		accountID := r.PathValue("account")
 		var (
 			items []catalog.Media
 			err   error
 		)
-		if len(body.MessageIDs) > 0 {
+		if len(body.Items) > 0 {
+			if len(body.Items) > 500 {
+				writeError(w, http.StatusBadRequest, fmt.Errorf("items must contain at most 500 media references"))
+				return
+			}
+			seenRefs := make(map[catalog.MediaRef]struct{}, len(body.Items))
+			items = make([]catalog.Media, 0, len(body.Items))
+			for _, ref := range body.Items {
+				if ref.ChatID == 0 || ref.MessageID <= 0 {
+					writeError(w, http.StatusBadRequest, fmt.Errorf("invalid media reference"))
+					return
+				}
+				if _, dup := seenRefs[ref]; dup {
+					continue
+				}
+				seenRefs[ref] = struct{}{}
+				m, getErr := deps.Catalog.GetMedia(r.Context(), accountID, ref.ChatID, ref.MessageID)
+				if getErr != nil {
+					writeError(w, http.StatusNotFound, fmt.Errorf("selected media %d:%d not found", ref.ChatID, ref.MessageID))
+					return
+				}
+				items = append(items, m)
+			}
+		} else if len(body.MessageIDs) > 0 {
+			if !hasDefaultChat {
+				writeError(w, http.StatusBadRequest, fmt.Errorf("chat_id is required when using message_ids"))
+				return
+			}
 			if len(body.MessageIDs) > 500 {
 				writeError(w, http.StatusBadRequest, fmt.Errorf("message_ids must contain at most 500 items"))
 				return
@@ -575,15 +651,21 @@ func NewApp(deps Dependencies) *App {
 					continue
 				}
 				seenIDs[mid] = struct{}{}
-				m, getErr := deps.Catalog.GetMedia(r.Context(), accountID, chatID, mid)
+				m, getErr := deps.Catalog.GetMedia(r.Context(), accountID, defaultChatID, mid)
 				if getErr != nil {
 					writeError(w, http.StatusNotFound, fmt.Errorf("selected media %d not found", mid))
 					return
 				}
 				items = append(items, m)
 			}
+		} else if hasDefaultChat && len(body.ChatIDs) == 0 {
+			items, err = deps.Catalog.ListSelected(r.Context(), accountID, defaultChatID)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err)
+				return
+			}
 		} else {
-			items, err = deps.Catalog.ListSelected(r.Context(), accountID, chatID)
+			items, err = deps.Catalog.ListSelectedChats(r.Context(), accountID, body.ChatIDs)
 			if err != nil {
 				writeError(w, http.StatusInternalServerError, err)
 				return
@@ -699,16 +781,26 @@ func NewApp(deps Dependencies) *App {
 			}
 		}
 		if body.ClearSelection && len(items) > 0 {
-			clearIDs := make([]int64, 0, len(items))
+			clearRefs := make([]catalog.MediaRef, 0, len(items))
 			for _, m := range items {
-				clearIDs = append(clearIDs, m.MessageID)
+				clearRefs = append(clearRefs, catalog.MediaRef{ChatID: m.ChatID, MessageID: m.MessageID})
 			}
-			_, _ = deps.Catalog.SetSelectedMany(r.Context(), accountID, chatID, clearIDs, false)
+			_, _ = deps.Catalog.SetSelectedRefs(r.Context(), accountID, clearRefs, false)
 		}
 		if !body.StartPaused && created > 0 {
 			deps.Scheduler.Notify()
 		}
 		writeJSON(w, http.StatusCreated, map[string]int{"created": created, "existing": len(items) - created, "selected": len(items)})
+	}
+	mux.HandleFunc("POST /api/accounts/{account}/downloads", func(w http.ResponseWriter, r *http.Request) {
+		enqueueForAccount(w, r, 0, false)
+	})
+	mux.HandleFunc("POST /api/accounts/{account}/chats/{chat}/downloads", func(w http.ResponseWriter, r *http.Request) {
+		chatID, ok := pathInt64(w, r, "chat")
+		if !ok {
+			return
+		}
+		enqueueForAccount(w, r, chatID, true)
 	})
 	mux.HandleFunc("GET /api/downloads", func(w http.ResponseWriter, r *http.Request) {
 		items, err := deps.Queue.List(r.Context())
@@ -819,9 +911,85 @@ func NewApp(deps Dependencies) *App {
 	return &App{handler: sameOrigin(handler, deps.FrameAncestor), conversationSyncs: conversationSyncs}
 }
 
+func parseMessageQuery(r *http.Request, accountID string, chatID int64) (catalog.MessageQuery, error) {
+	q := catalog.MessageQuery{
+		AccountID: accountID,
+		ChatID:    chatID,
+		Query:     strings.TrimSpace(r.URL.Query().Get("q")),
+		Limit:     100,
+	}
+	var err error
+	if raw := r.URL.Query().Get("offset"); raw != "" {
+		q.Offset, err = strconv.Atoi(raw)
+		if err != nil {
+			return q, err
+		}
+	}
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		q.Limit, err = strconv.Atoi(raw)
+		if err != nil {
+			return q, err
+		}
+	}
+	if raw := r.URL.Query().Get("topic_id"); raw != "" {
+		q.TopicID, err = strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			return q, err
+		}
+	}
+	if raw := r.URL.Query().Get("media_only"); raw != "" {
+		q.MediaOnly, err = strconv.ParseBool(raw)
+		if err != nil {
+			return q, err
+		}
+	}
+	if raw := r.URL.Query().Get("downloaded"); raw != "" {
+		v, parseErr := strconv.ParseBool(raw)
+		if parseErr != nil {
+			return q, parseErr
+		}
+		q.Downloaded = &v
+	}
+	return q, nil
+}
+
+func parseChatIDsParam(raw string) ([]int64, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.EqualFold(raw, "all") {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	if len(parts) > 500 {
+		return nil, fmt.Errorf("too many chats in filter")
+	}
+	out := make([]int64, 0, len(parts))
+	seen := make(map[int64]struct{}, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		id, err := strconv.ParseInt(p, 10, 64)
+		if err != nil || id == 0 {
+			return nil, fmt.Errorf("invalid chat id in chats filter")
+		}
+		if _, dup := seen[id]; !dup {
+			seen[id] = struct{}{}
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
 func mediaQuery(r *http.Request, chatID int64) (catalog.MediaQuery, error) {
 	q := catalog.MediaQuery{AccountID: r.PathValue("account"), ChatID: chatID, Query: r.URL.Query().Get("q"), Types: splitNonEmpty(r.URL.Query().Get("type")), Limit: 100}
 	var err error
+	if rawChats := r.URL.Query().Get("chats"); rawChats != "" {
+		q.ChatIDs, err = parseChatIDsParam(rawChats)
+		if err != nil {
+			return q, err
+		}
+	}
 	if raw := r.URL.Query().Get("offset"); raw != "" {
 		q.Offset, err = strconv.Atoi(raw)
 		if err != nil {

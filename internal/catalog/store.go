@@ -30,6 +30,7 @@ type ChatQuery struct {
 type Media struct {
 	AccountID     string    `json:"account_id"`
 	ChatID        int64     `json:"chat_id"`
+	ChatTitle     string    `json:"chat_title,omitempty"`
 	MessageID     int64     `json:"message_id"`
 	TopicID       int64     `json:"topic_id,omitempty"`
 	SenderID      int64     `json:"sender_id,omitempty"`
@@ -48,9 +49,14 @@ type Media struct {
 	Selected      bool      `json:"selected"`
 	Downloaded    bool      `json:"downloaded"`
 }
+type MediaRef struct {
+	ChatID    int64 `json:"chat_id"`
+	MessageID int64 `json:"message_id"`
+}
 type MediaQuery struct {
 	AccountID        string
 	ChatID           int64
+	ChatIDs          []int64
 	TopicID          int64
 	Query            string
 	Types            []string
@@ -84,11 +90,14 @@ type Message struct {
 }
 
 type MessageQuery struct {
-	AccountID string
-	ChatID    int64
-	TopicID   int64
-	Offset    int
-	Limit     int
+	AccountID  string
+	ChatID     int64
+	TopicID    int64
+	Query      string
+	MediaOnly  bool
+	Downloaded *bool
+	Offset     int
+	Limit      int
 }
 
 type Topic struct {
@@ -330,6 +339,23 @@ func (s *Store) ListMessages(ctx context.Context, q MessageQuery) ([]Message, in
 		where += ` AND topic_id=?`
 		args = append(args, q.TopicID)
 	}
+	if kw := strings.TrimSpace(q.Query); kw != "" {
+		v := "%" + escapeLike(kw) + "%"
+		where += ` AND (text LIKE ? ESCAPE '\' OR EXISTS (SELECT 1 FROM media md WHERE md.account_id=messages.account_id AND md.chat_id=messages.chat_id AND md.message_id=messages.id AND (md.file_name LIKE ? ESCAPE '\' OR md.caption LIKE ? ESCAPE '\')))`
+		args = append(args, v, v, v)
+	}
+	if q.MediaOnly && q.Downloaded != nil {
+		where += ` AND EXISTS (SELECT 1 FROM media md WHERE md.account_id=messages.account_id AND md.chat_id=messages.chat_id AND md.message_id=messages.id AND md.downloaded=?)`
+		args = append(args, *q.Downloaded)
+	} else if q.MediaOnly {
+		where += ` AND EXISTS (SELECT 1 FROM media md WHERE md.account_id=messages.account_id AND md.chat_id=messages.chat_id AND md.message_id=messages.id)`
+	} else if q.Downloaded != nil {
+		if !*q.Downloaded {
+			where += ` AND NOT EXISTS (SELECT 1 FROM media md WHERE md.account_id=messages.account_id AND md.chat_id=messages.chat_id AND md.message_id=messages.id AND md.downloaded=1)`
+		} else {
+			where += ` AND EXISTS (SELECT 1 FROM media md WHERE md.account_id=messages.account_id AND md.chat_id=messages.chat_id AND md.message_id=messages.id AND md.downloaded=1)`
+		}
+	}
 	var total int
 	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE `+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
@@ -392,8 +418,19 @@ func (s *Store) ListMessages(ctx context.Context, q MessageQuery) ([]Message, in
 }
 
 func buildMediaWhere(q MediaQuery) (string, []any) {
-	w := []string{"account_id = ?", "chat_id = ?"}
-	a := []any{q.AccountID, q.ChatID}
+	w := []string{"account_id = ?"}
+	a := []any{q.AccountID}
+	if len(q.ChatIDs) > 0 {
+		p := make([]string, len(q.ChatIDs))
+		for i, cid := range q.ChatIDs {
+			p[i] = "?"
+			a = append(a, cid)
+		}
+		w = append(w, "chat_id IN ("+strings.Join(p, ",")+")")
+	} else if q.ChatID != 0 {
+		w = append(w, "chat_id = ?")
+		a = append(a, q.ChatID)
+	}
 	if q.TopicID != 0 {
 		w = append(w, "topic_id = ?")
 		a = append(a, q.TopicID)
@@ -505,7 +542,44 @@ func (s *Store) SearchMedia(ctx context.Context, q MediaQuery) ([]Media, int, er
 		}
 		out = append(out, m)
 	}
-	return out, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	s.fillMediaChatTitles(ctx, q.AccountID, out)
+	return out, total, nil
+}
+
+func (s *Store) fillMediaChatTitles(ctx context.Context, accountID string, items []Media) {
+	if len(items) == 0 {
+		return
+	}
+	seen := make(map[int64]struct{}, len(items))
+	placeholders := make([]string, 0, len(items))
+	args := make([]any, 0, len(items)+1)
+	args = append(args, accountID)
+	for _, item := range items {
+		if _, ok := seen[item.ChatID]; !ok {
+			seen[item.ChatID] = struct{}{}
+			placeholders = append(placeholders, "?")
+			args = append(args, item.ChatID)
+		}
+	}
+	rows, err := s.db.QueryContext(ctx, "SELECT id, title FROM chats WHERE account_id=? AND id IN ("+strings.Join(placeholders, ",")+")", args...)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	titles := make(map[int64]string, len(seen))
+	for rows.Next() {
+		var id int64
+		var title string
+		if rows.Scan(&id, &title) == nil {
+			titles[id] = title
+		}
+	}
+	for i := range items {
+		items[i].ChatTitle = titles[items[i].ChatID]
+	}
 }
 
 // GlobalMediaHit 是全局搜索返回的一条媒体命中，附带所属会话标题，便于前端直接展示。
@@ -573,6 +647,18 @@ func (s *Store) SetSelected(ctx context.Context, accountID string, chatID, messa
 	return nil
 }
 
+func (s *Store) SetDownloaded(ctx context.Context, accountID string, chatID, messageID int64, downloaded bool) error {
+	r, err := s.db.ExecContext(ctx, `UPDATE media SET downloaded=? WHERE account_id=? AND chat_id=? AND message_id=?`, downloaded, accountID, chatID, messageID)
+	if err != nil {
+		return err
+	}
+	n, _ := r.RowsAffected()
+	if n != 1 {
+		return fmt.Errorf("media not found")
+	}
+	return nil
+}
+
 func (s *Store) SetSelectedMany(ctx context.Context, accountID string, chatID int64, messageIDs []int64, selected bool) (int64, error) {
 	if len(messageIDs) == 0 || len(messageIDs) > 500 {
 		return 0, fmt.Errorf("message_ids must contain 1 to 500 items")
@@ -621,7 +707,95 @@ func (s *Store) ListSelected(ctx context.Context, accountID string, chatID int64
 		}
 		items = append(items, item)
 	}
-	return items, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	s.fillMediaChatTitles(ctx, accountID, items)
+	return items, nil
+}
+
+func (s *Store) SetSelectedRefs(ctx context.Context, accountID string, refs []MediaRef, selected bool) (int64, error) {
+	if len(refs) == 0 || len(refs) > 500 {
+		return 0, fmt.Errorf("items must contain 1 to 500 media references")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	stmt, err := tx.PrepareContext(ctx, `UPDATE media SET selected=? WHERE account_id=? AND chat_id=? AND message_id=?`)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
+	seen := make(map[MediaRef]struct{}, len(refs))
+	var updated int64
+	for _, ref := range refs {
+		if ref.ChatID == 0 || ref.MessageID <= 0 {
+			return 0, fmt.Errorf("invalid media reference")
+		}
+		if _, dup := seen[ref]; dup {
+			continue
+		}
+		seen[ref] = struct{}{}
+		res, execErr := stmt.ExecContext(ctx, selected, accountID, ref.ChatID, ref.MessageID)
+		if execErr != nil {
+			return 0, execErr
+		}
+		n, _ := res.RowsAffected()
+		updated += n
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return updated, nil
+}
+
+func (s *Store) SelectedSummaryChats(ctx context.Context, accountID string, chatIDs []int64) (int64, int64, error) {
+	where := "account_id=? AND selected=1"
+	args := []any{accountID}
+	if len(chatIDs) > 0 {
+		p := make([]string, len(chatIDs))
+		for i, cid := range chatIDs {
+			p[i] = "?"
+			args = append(args, cid)
+		}
+		where += " AND chat_id IN (" + strings.Join(p, ",") + ")"
+	}
+	var count, size int64
+	err := s.db.QueryRowContext(ctx, "SELECT COUNT(*),COALESCE(SUM(size),0) FROM media WHERE "+where, args...).Scan(&count, &size)
+	return count, size, err
+}
+
+func (s *Store) ListSelectedChats(ctx context.Context, accountID string, chatIDs []int64) ([]Media, error) {
+	where := "account_id=? AND selected=1"
+	args := []any{accountID}
+	if len(chatIDs) > 0 {
+		p := make([]string, len(chatIDs))
+		for i, cid := range chatIDs {
+			p[i] = "?"
+			args = append(args, cid)
+		}
+		where += " AND chat_id IN (" + strings.Join(p, ",") + ")"
+	}
+	rows, err := s.db.QueryContext(ctx, "SELECT "+mediaColumns+" FROM media WHERE "+where+" ORDER BY date DESC,message_id DESC", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Media{}
+	for rows.Next() {
+		item, scanErr := scanMedia(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	s.fillMediaChatTitles(ctx, accountID, items)
+	return items, nil
 }
 func (s *Store) SelectMatching(ctx context.Context, q MediaQuery, selected bool) (int64, error) {
 	where, args := buildMediaWhere(q)

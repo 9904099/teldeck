@@ -239,17 +239,7 @@ func registerRemoteRoutes(mux *http.ServeMux, deps Dependencies, conversationSyn
 		if !ok {
 			return
 		}
-		q := catalog.MessageQuery{AccountID: device.AccountID, ChatID: chatID, Limit: 100}
-		var err error
-		if raw := r.URL.Query().Get("offset"); raw != "" {
-			q.Offset, err = strconv.Atoi(raw)
-		}
-		if err == nil && r.URL.Query().Get("limit") != "" {
-			q.Limit, err = strconv.Atoi(r.URL.Query().Get("limit"))
-		}
-		if err == nil && r.URL.Query().Get("topic_id") != "" {
-			q.TopicID, err = strconv.ParseInt(r.URL.Query().Get("topic_id"), 10, 64)
-		}
+		q, err := parseMessageQuery(r, device.AccountID, chatID)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
@@ -274,6 +264,22 @@ func registerRemoteRoutes(mux *http.ServeMux, deps Dependencies, conversationSyn
 			return
 		}
 		writeJSON(w, http.StatusOK, items)
+	}))
+
+	mux.HandleFunc("GET /api/remote/media", remoteHandler(func(w http.ResponseWriter, r *http.Request) {
+		device := r.Context().Value(remoteDeviceContextKey{}).(remote.Device)
+		q, err := mediaQuery(r, 0)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		q.AccountID = device.AccountID
+		items, total, err := deps.Catalog.SearchMedia(r.Context(), q)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": total, "offset": q.Offset, "limit": q.Limit})
 	}))
 
 	mux.HandleFunc("GET /api/remote/chats/{chat}/media", remoteHandler(func(w http.ResponseWriter, r *http.Request) {
@@ -541,8 +547,8 @@ func registerRemoteRoutes(mux *http.ServeMux, deps Dependencies, conversationSyn
 		if !decodeJSONLimit(w, r, &body, 128<<10) {
 			return
 		}
-		if len(body.Items) == 0 || len(body.Items) > 100 {
-			writeError(w, http.StatusBadRequest, fmt.Errorf("items must contain between 1 and 100 messages"))
+		if len(body.Items) == 0 || len(body.Items) > 500 {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("items must contain between 1 and 500 messages"))
 			return
 		}
 		downloadDeletionMu.Lock()

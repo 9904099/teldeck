@@ -161,10 +161,12 @@ public final class Models {
         public String mediaName = "";
         public String mediaType = "";
         public long mediaSize;
+        public boolean mediaDownloaded;
     }
 
     public static final class MediaItem {
         public long chatId;
+        public String chatTitle = "";
         public long messageId;
         public String fileName = "";
         public String mediaType = "";
@@ -174,6 +176,10 @@ public final class Models {
 
         public String displayName() {
             return (fileName == null || fileName.isEmpty()) ? ("message-" + messageId + ".bin") : fileName;
+        }
+
+        public String uniqueKey() {
+            return chatId + ":" + messageId;
         }
     }
 
