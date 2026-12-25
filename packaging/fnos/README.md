@@ -28,7 +28,7 @@ packaging/fnos/Teldeck_<version>_x86.fpk.sha256
 - 远程配对移动 API（可选）：默认留空关闭；如需启用，可绑定组网网卡单播 IPv4:端口（如 `100.64.0.10:18788`），不允许绑定 `0.0.0.0` 或 `127.0.0.1`。
 - 私有状态目录：`${TRIM_PKGVAR}/data`（`0700`），保存 SQLite、账号配置、Telegram Session、设备配对、管理员 bcrypt 哈希与 TLS 私钥。
 - 默认下载共享目录：`teldeck/downloads`（生命周期脚本从 `TRIM_DATA_SHARE_PATHS` 自动解析，亦可在应用内授权飞牛其他共享文件夹）。
-- 桌面入口：同源 CGI（`/cgi/ThirdParty/teldeck/index.cgi`）动态读取 `${TRIM_PKGVAR}/runtime/access.origin` 并以 `302 Found` 跳转至管理入口。
+- 桌面入口：`app/ui/config` 注册飞牛桌面图标（`"type": "iframe"`、`"allUsers": true`），点击桌面图标直接在飞牛桌面窗口内经同源 CGI（`/cgi/ThirdParty/teldeck/index.cgi`）`302 Found` 加载管理入口。
 - 启停与健康检查：停止时先发送 `SIGTERM`，最多等待 30 秒完成数据库与分片安全落盘，超时才发送 `SIGKILL`；运行状态同时校验包内二进制身份与 `GET /api/health`。
 
 ## 反向代理参考
