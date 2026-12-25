@@ -64,7 +64,7 @@ class FnosPackagingContract(unittest.TestCase):
         for key, value in expected.items():
             self.assertEqual(values.get(key), value, key)
         self.assertRegex(values.get("version", ""), r"^\d+\.\d+\.\d+$")
-        self.assertEqual(values.get("micro_app"), "true")
+        self.assertNotIn("micro_app", values)
 
     def test_package_runs_as_dedicated_user_and_owns_download_share(self):
         privilege = json.loads((PKG / "config/privilege").read_text())
@@ -92,10 +92,11 @@ class FnosPackagingContract(unittest.TestCase):
         ui = json.loads((PKG / "app/ui/config").read_text())
         entry = ui[".url"]["teldeck.Application"]
         self.assertEqual(entry["title"], "Teldeck")
-        self.assertEqual(entry["type"], "iframe")
+        self.assertEqual(entry["type"], "url")
         self.assertNotIn("port", entry)
         self.assertEqual(entry["url"], "/cgi/ThirdParty/teldeck/index.cgi")
-        self.assertFalse(entry["allUsers"])
+        self.assertTrue(entry["allUsers"])
+        self.assertFalse(entry["noDisplay"])
 
         with tempfile.TemporaryDirectory() as pkgvar:
             runtime = pathlib.Path(pkgvar) / "runtime"

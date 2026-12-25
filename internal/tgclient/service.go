@@ -257,7 +257,7 @@ func (s *Service) newRunner(credentials account.Credentials) (*runner, error) {
 		Device: telegram.DeviceConfig{
 			DeviceModel:    "Teldeck (" + runtime.GOOS + ")",
 			SystemVersion:  runtime.GOOS + "/" + runtime.GOARCH,
-			AppVersion:     "2.2.0",
+			AppVersion:     "2.2.1",
 			SystemLangCode: "zh",
 			LangCode:       "zh",
 		},

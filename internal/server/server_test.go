@@ -484,9 +484,9 @@ func TestDownloadDirectoryDialogAndManagerRespectNarrowFnosWindow(t *testing.T) 
 		`.filters{grid-template-columns:minmax(0,1fr) 95px}`,
 		`.filters #chat-archive{grid-column:1/-1}`,
 		`.device-item>button{flex:0 0 auto;white-space:nowrap}`,
-		`href="/app.css?v=2.2.0"`,
-		`href="/library.css?v=2.2.0"`,
-		`src="/app.js?v=2.2.0"`,
+		`href="/app.css?v=2.2.1"`,
+		`href="/library.css?v=2.2.1"`,
+		`src="/app.js?v=2.2.1"`,
 	} {
 		if !strings.Contains(content, marker) {
 			t.Fatalf("fnOS narrow-window directory layout contract missing %q", marker)
@@ -543,12 +543,12 @@ func TestModernTelegramThemeKeepsAccessibleDenseLayout(t *testing.T) {
 		`.status{width:100%;flex-direction:row;align-items:center;flex-wrap:wrap}`,
 		`.status #logout{margin-left:auto}`,
 		`main{grid-template-columns:1fr;gap:10px;padding:10px}`,
-		`href="/app.css?v=2.2.0"`,
-		`href="/conversation.css?v=2.2.0"`,
-		`href="/library.css?v=2.2.0"`,
-		`href="/devices.css?v=2.2.0"`,
-		`src="/fnos.js?v=2.2.0"`,
-		`src="/app.js?v=2.2.0"`,
+		`href="/app.css?v=2.2.1"`,
+		`href="/conversation.css?v=2.2.1"`,
+		`href="/library.css?v=2.2.1"`,
+		`href="/devices.css?v=2.2.1"`,
+		`src="/fnos.js?v=2.2.1"`,
+		`src="/app.js?v=2.2.1"`,
 	} {
 		if !strings.Contains(content, marker) {
 			t.Fatalf("modern Telegram theme contract missing %q", marker)

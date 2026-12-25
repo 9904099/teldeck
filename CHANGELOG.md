@@ -2,6 +2,11 @@
 
 All notable changes to **Teldeck** are documented in this file.
 
+## [2.2.1] - 2026-12-25
+
+### Fixed
+- 修复飞牛 fnOS 安装 `.fpk` 后桌面未自动显示快捷图标的问题（在 `app/ui/config` 中启用 `"allUsers": true`、`"noDisplay": false` 与独立标签页 `"type": "url"` 跳转，并移除 `manifest` 中非网关应用的 `micro_app = true` 标记，避免桌面图标被系统隐藏或内嵌 CSP 拦截）。
+
 ## [2.2.0] - 2026-12-24
 
 ### Added
