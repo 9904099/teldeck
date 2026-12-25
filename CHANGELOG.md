@@ -2,6 +2,11 @@
 
 All notable changes to **Teldeck** are documented in this file.
 
+## [2.2.2] - 2026-12-25
+
+### Fixed
+- 飞牛 fnOS 桌面图标点击打开方式调整为在飞牛桌面窗口内直接内嵌打开（`"type": "iframe"`，保留 `"allUsers": true` 与 `"noDisplay": false` 桌面图标可见性），并在安装向导预填飞牛 HTTPS 桌面默认 `frame-ancestor` 示例以便开箱内嵌运行并调用飞牛原生目录授权选择器。
+
 ## [2.2.1] - 2026-12-25
 
 ### Fixed

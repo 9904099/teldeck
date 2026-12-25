@@ -92,7 +92,7 @@ class FnosPackagingContract(unittest.TestCase):
         ui = json.loads((PKG / "app/ui/config").read_text())
         entry = ui[".url"]["teldeck.Application"]
         self.assertEqual(entry["title"], "Teldeck")
-        self.assertEqual(entry["type"], "url")
+        self.assertEqual(entry["type"], "iframe")
         self.assertNotIn("port", entry)
         self.assertEqual(entry["url"], "/cgi/ThirdParty/teldeck/index.cgi")
         self.assertTrue(entry["allUsers"])

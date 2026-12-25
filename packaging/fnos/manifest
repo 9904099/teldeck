@@ -1,5 +1,5 @@
 appname                    = teldeck
-version                    = 2.2.1
+version                    = 2.2.2
 display_name               = Teldeck
 desc                       = 自托管 Telegram 高速媒体下载器：支持跨 DC 并行分片高速下载、PC 桌面传输工作台与手机 H5 双端自适应界面、按层级懒加载目录选择与应用级代理。数据与会话仅保存在本机。
 source                     = thirdparty
@@ -14,4 +14,4 @@ ctl_stop                   = true
 service_port               = 18787
 checkport                  = true
 disable_authorization_path = false
-changelog                  = Teldeck 2.2.1 飞牛桌面图标修复与跨对话多选筛选版：修复飞牛 fnOS 安装后桌面图标显示与一键跳转打开；媒体检索支持一键「过滤已下载」与「对话多选勾选筛选」；对话浏览支持「只看含媒体」「过滤已下载」与消息多选批量下载。
+changelog                  = Teldeck 2.2.2 飞牛桌面窗口内嵌打开与跨对话多选筛选版：支持飞牛桌面快捷图标直接在飞牛桌面窗口（iframe）内打开；媒体检索支持一键「过滤已下载」与「对话多选勾选筛选」；对话浏览支持「只看含媒体」「过滤已下载」与消息多选批量下载。

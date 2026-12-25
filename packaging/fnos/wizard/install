@@ -64,10 +64,10 @@
         "rules": [
           {
             "pattern": "^$|^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$",
-            "message": "留空或填写精确 HTTPS Origin（如 https://nas.example.com）"
+            "message": "留空或填写精确 HTTPS Origin（如 https://192.168.1.100:5667 或 https://nas.example.com）"
           }
         ],
-        "helpText": "如希望在飞牛 HTTPS 桌面内通过 iframe 打开，请填写飞牛桌面的精确 HTTPS Origin；留空则禁止任何外部页面嵌入。"
+        "helpText": "填写您访问飞牛桌面的精确 HTTPS Origin（局域网默认 https://飞牛IP:5667，反代则填 https://飞牛域名），以便点击桌面图标时直接在飞牛桌面窗口内嵌打开。"
       },
       {
         "type": "password",

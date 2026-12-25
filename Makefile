@@ -1,5 +1,5 @@
 BINARY := dist/teldeck
-VERSION ?= 2.2.1
+VERSION ?= 2.2.2
 LDFLAGS := -s -w -X main.version=$(VERSION)
 DOTNET ?= $(shell command -v dotnet 2>/dev/null || echo /opt/dotnet8/dotnet)
 
