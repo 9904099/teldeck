@@ -256,7 +256,7 @@ public sealed class MainWindow : Window
         Grid.SetRow(bodyGrid, 2);
         root.Children.Add(bodyGrid);
 
-        // 4. Bottom Xunlei Status Bar
+        // 4. Bottom Transfer Status Bar
         var statusBar = new Border
         {
             Background = Theme.BgBar,

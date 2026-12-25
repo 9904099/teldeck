@@ -10,7 +10,7 @@
 
 <div class="app xl-app">
 
-  <!-- ═══════ 顶栏（PC 迅雷桌面风） ═══════ -->
+  <!-- ═══════ 顶栏（PC 桌面传输工作台） ═══════ -->
   <header class="app-bar">
     <div class="app-logo">
       <span class="mark xl-mark">&#9889;</span>
@@ -32,7 +32,7 @@
 
   <div class="app-body">
 
-    <!-- ═══════ 侧栏导航（PC 迅雷传输直达 + Telegram 资源） ═══════ -->
+    <!-- ═══════ 侧栏导航（PC 桌面传输直达 + Telegram 资源） ═══════ -->
     <nav class="nav">
       <div class="nav-label">传输中心</div>
       <button class="nav-item" type="button" data-go="downloads" data-dl-tab="queue"><span class="ico">&#11015;</span><span class="t">正在下载</span><span class="cnt xl-cnt-active" id="nav-cnt-downloads">0</span></button>
@@ -195,7 +195,7 @@
         </div>
       </section>
 
-      <!-- ─────── 视图 3 · 下载管理（PC 迅雷桌面工作台 + H5 轻快流式布局） ─────── -->
+      <!-- ─────── 视图 3 · 下载管理（PC 桌面传输工作台 + H5 轻快流式布局） ─────── -->
       <section class="view" id="view-downloads">
         <div class="xl-dl-header">
           <div class="seg xl-seg" id="dl-seg">
@@ -403,7 +403,7 @@
     </main>
   </div>
 
-  <!-- ═══════ 底部常驻状态栏（PC 迅雷桌面风：波形 + 实时总速 + 快捷限速/并发 + 磁盘条） ═══════ -->
+  <!-- ═══════ 底部常驻状态栏（PC 桌面传输工作台：波形 + 实时总速 + 快捷限速/并发 + 磁盘条） ═══════ -->
   <footer class="xl-statusbar" aria-label="下载状态栏">
     <button type="button" class="xl-sb-btn" id="xl-sb-dir" title="点击更改默认下载目录">&#128193; <span id="xl-sb-dir-text">默认目录</span></button>
     <span class="xl-sb-sep" aria-hidden="true"></span>
@@ -446,7 +446,7 @@
   </footer>
 </div>
 
-<!-- ═══════ 弹层：PC 迅雷「新建下载任务」（支持单个下载 & 批量下载） ═══════ -->
+<!-- ═══════ 弹层：PC 桌面「新建下载任务」（支持单个下载 & 批量下载） ═══════ -->
 <dialog id="new-download-dialog" class="modal-dialog" aria-labelledby="nd-title">
   <div class="modal xl-nd-modal">
     <div class="modal-head xl-nd-head">
@@ -505,7 +505,7 @@
         <label class="xl-check"><input type="checkbox" id="nd-save-default"><span>同时设为默认下载目录</span></label>
       </div>
 
-      <!-- 迅雷下载配置项 -->
+      <!-- 桌面下载配置项 -->
       <div class="xl-nd-section">
         <span class="xl-nd-label">下载配置</span>
         <div class="xl-nd-opts">
@@ -589,7 +589,7 @@
   </div>
 </dialog>
 
-<!-- ═══════ 弹层：确认操作（支持迅雷式删除勾选“同时删除本地文件”） ═══════ -->
+<!-- ═══════ 弹层：确认操作（支持可选删除勾选“同时删除本地文件”） ═══════ -->
 <dialog id="confirm-dialog" class="modal-dialog" aria-labelledby="confirm-title">
   <div class="modal confirm">
     <div class="modal-head"><h3 id="confirm-title">确认操作</h3></div>

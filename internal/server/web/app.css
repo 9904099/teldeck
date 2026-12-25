@@ -1169,8 +1169,8 @@ td.num-r{text-align:right;font-variant-numeric:tabular-nums}
 .proxy-item .proxy-connected{color:var(--success);background:var(--success-soft);opacity:1}
 
 /* ============================================================
-   13 · 1.2.2 迅雷风格下载列表
-   参照迅雷「我的下载」：左侧文件类型徽章（按扩展名分类着色）、
+   13 · 1.2.2 桌面级下载列表
+   高密度传输队列：左侧文件类型徽章（按扩展名分类着色）、
    首行文件名+体积、次行进度条+百分比+状态+实时速度，右对齐数字。
    ============================================================ */
 .download-item{display:flex;align-items:center;gap:10px}
@@ -1286,7 +1286,7 @@ td.num-r{text-align:right;font-variant-numeric:tabular-nums}
 }
 
 
-/* ===================== 1.4.0 · PC 迅雷桌面风整体设计 ===================== */
+/* ===================== 1.4.0 · PC 桌面传输工作台整体设计 ===================== */
 :root,
 :root[data-theme="dark"]{
   --xl-blue:#1677ff;
@@ -1316,7 +1316,7 @@ td.num-r{text-align:right;font-variant-numeric:tabular-nums}
 .btn.xl-primary:hover:not(:disabled){background:var(--xl-grad-hover);color:#fff;border-color:transparent}
 .btn.xl-primary:disabled{opacity:.45;box-shadow:none}
 
-/* 左侧迅雷导航栏 */
+/* 左侧传输与资源导航栏 */
 .xl-app .nav .nav-item[aria-current="page"]{
   background:linear-gradient(90deg,rgba(22,119,255,.18),rgba(0,180,255,.06));
   border-color:rgba(22,119,255,.36);color:var(--text);font-weight:600;
@@ -1359,7 +1359,7 @@ td.num-r{text-align:right;font-variant-numeric:tabular-nums}
 
 .xl-subbar{padding:6px var(--s-4)!important;border-bottom:1px solid var(--hairline);background:var(--surface)}
 
-/* 高密度 PC 迅雷任务列表 */
+/* 高密度 PC 桌面任务列表 */
 .xl-queue{padding:8px var(--s-4) 14px;gap:6px}
 .xl-queue .download-item{
   padding:9px 12px;border-radius:var(--r-md);gap:10px;
@@ -1394,7 +1394,7 @@ td.num-r{text-align:right;font-variant-numeric:tabular-nums}
 .download-item .download-actions button.xl-act-play{border-color:rgba(62,207,142,.45);color:var(--success)}
 .download-item .download-actions button.xl-act-del:hover:not(:disabled){border-color:var(--danger);color:var(--danger);background:var(--danger-soft)}
 
-/* 底部常驻 PC 迅雷状态栏 */
+/* 底部常驻 PC 桌面状态栏 */
 .xl-statusbar{
   position:relative;z-index:30;flex:none;height:34px;padding:0 12px;
   display:flex;align-items:center;gap:10px;
@@ -1435,7 +1435,7 @@ td.num-r{text-align:right;font-variant-numeric:tabular-nums}
 .xl-pop-grid .xl-pop-full{grid-column:1/-1}
 .xl-pop-foot{display:flex;align-items:center;gap:8px;padding-top:4px;border-top:1px solid var(--hairline)}
 
-/* PC 迅雷「新建下载任务」弹窗 */
+/* PC 桌面「新建下载任务」弹窗 */
 .xl-nd-modal{width:min(640px,100%)!important}
 .xl-nd-head{background:linear-gradient(90deg,rgba(22,119,255,.14),transparent 65%),var(--elevated)}
 .xl-nd-icon{
@@ -1487,7 +1487,7 @@ td.num-r{text-align:right;font-variant-numeric:tabular-nums}
 }
 
 
-/* ===================== 2.0.1 · PC 迅雷右键上下文菜单与已完成直点预览 ===================== */
+/* ===================== 2.0.1 · PC 桌面右键上下文菜单与已完成直点预览 ===================== */
 .download-item.done .dl-title strong{cursor:pointer;transition:color var(--t-fast)}
 .download-item.done .dl-title strong:hover{color:var(--xl-cyan);text-decoration:underline}
 .download-item.ctx-target{border-color:var(--xl-cyan)!important;box-shadow:0 0 0 1px rgba(0,180,255,.35)}
@@ -1842,7 +1842,7 @@ td.num-r{text-align:right;font-variant-numeric:tabular-nums}
     flex:none;overflow:visible;min-height:0;padding:8px 10px 18px;gap:8px;
   }
 
-  /* 手机迅雷高可读紧凑任务卡片（单屏可完整展示 4-5 个任务） */
+  /* 手机 H5 高可读紧凑任务卡片（单屏可完整展示 4-5 个任务） */
   .xl-queue .download-item{
     display:grid;
     grid-template-columns:18px 34px minmax(0,1fr) auto;

@@ -13,10 +13,10 @@ import (
 	"github.com/9904099/teldeck/internal/queue"
 )
 
-func TestXunleiSingleAndBatchDownloadConfigAndRecordOnlyDelete(t *testing.T) {
+func TestDesktopSingleAndBatchDownloadConfigAndRecordOnlyDelete(t *testing.T) {
 	dir := t.TempDir()
 	primary := filepath.Join(dir, "downloads")
-	extra := filepath.Join(dir, "xunlei")
+	extra := filepath.Join(dir, "media_library")
 	if err := os.MkdirAll(filepath.Join(extra, "movie"), 0o750); err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestXunleiSingleAndBatchDownloadConfigAndRecordOnlyDelete(t *testing.T) {
 		t.Fatalf("unexpected preview: %+v err=%v", preview, err)
 	}
 
-	// 2. Single-file Xunlei config: custom filename, custom root/subdir, flat, start_paused, prioritize.
+	// 2. Single-file download config: custom filename, custom root/subdir, flat, start_paused, prioritize.
 	sub := "movie"
 	w = requestJSON(t, app, http.MethodPost, "/api/accounts/a/chats/7/downloads", map[string]any{
 		"message_ids":  []int64{101},

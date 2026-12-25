@@ -1,7 +1,7 @@
 appname                    = teldeck
 version                    = 2.2.1
 display_name               = Teldeck
-desc                       = 自托管 Telegram 高速媒体下载器：支持跨 DC 并行分片高速下载、PC 迅雷桌面风与手机 H5 双端自适应界面、按层级懒加载目录选择与应用级代理。数据与会话仅保存在本机。
+desc                       = 自托管 Telegram 高速媒体下载器：支持跨 DC 并行分片高速下载、PC 桌面传输工作台与手机 H5 双端自适应界面、按层级懒加载目录选择与应用级代理。数据与会话仅保存在本机。
 source                     = thirdparty
 platform                   = x86
 maintainer                 = 9904099

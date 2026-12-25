@@ -23,7 +23,7 @@ func (p staticRootsProvider) SharedAccessibleFolders(context.Context) ([]string,
 func TestDownloadDirectoryChildrenLazyListingAndCrossRootSelection(t *testing.T) {
 	dir := t.TempDir()
 	primary := filepath.Join(dir, "downloads")
-	extra := filepath.Join(dir, "xunlei")
+	extra := filepath.Join(dir, "media_library")
 	for _, p := range []string{
 		filepath.Join(primary, "alpha"),
 		filepath.Join(extra, "movie", "2026"),

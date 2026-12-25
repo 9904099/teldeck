@@ -28,7 +28,7 @@ function readLocal(path,force=false){
 function fmtBytes(n){if(!Number.isFinite(n))return '-';const u=['B','KiB','MiB','GiB','TiB'];let i=0;while(n>=1024&&i<u.length-1){n/=1024;i++}return `${n.toFixed(i?1:0)} ${u[i]}`}
 function fmtSpeed(bps){return bps>0?fmtBytes(bps)+'/s':'0 B/s'}
 function fmtEta(seconds){if(!Number.isFinite(seconds)||seconds<=0)return '';if(seconds<60)return `${Math.ceil(seconds)} 秒`;if(seconds<3600)return `${Math.floor(seconds/60)} 分 ${Math.ceil(seconds%60)} 秒`;const h=Math.floor(seconds/3600);return h>=48?`${Math.round(h/24)} 天`:`${h} 小时 ${Math.round(seconds%3600/60)} 分`}
-// Themed confirmation dialog. Supports an optional checkbox (e.g. Xunlei-style
+// Themed confirmation dialog. Supports an optional checkbox (e.g. desktop-style
 // "also delete local files") and falls back to native confirm() in text-only tests.
 function confirmDialog({title='确认操作',message='',items=[],okText='确定',danger=true,checkbox=null}={}){
   const dialog=$('#confirm-dialog'),ok=dialog?.querySelector?.('#confirm-ok'),cancel=dialog?.querySelector?.('#confirm-cancel');
@@ -385,7 +385,7 @@ async function loadDownloadOverview(){if(overviewLoading)return overviewLoading;
 // progress every 1.5 s; otherwise fall back to the global 5 s poll.
 let fastDownloadTimer=0;
 function scheduleFastDownloadPoll(){clearTimeout(fastDownloadTimer);if(document.hidden||state.view!=='downloads'||!state.downloads.some(task=>task.status==='running'))return;fastDownloadTimer=setTimeout(async()=>{if(document.hidden||state.view!=='downloads')return;await Promise.all([loadDownloads(),loadDownloadOverview()]);scheduleFastDownloadPoll()},1500)}
-// ---- PC 迅雷「新建下载任务」弹窗（单个下载 & 批量下载独立配置） ----
+// ---- PC 桌面「新建下载任务」弹窗（单个下载 & 批量下载独立配置） ----
 let directoryPickerCallback=null;
 function loadRecentDirs(){try{const raw=JSON.parse(localStorage.getItem('td-recent-dirs')||'[]');return Array.isArray(raw)?raw.filter(x=>x&&typeof x.root==='string'):[]}catch(e){return []}}
 function pushRecentDir(root,path){if(!root)return;const rel=path||'';const list=[{root,path:rel},...loadRecentDirs().filter(x=>!(x.root===root&&(x.path||'')===rel))].slice(0,5);try{localStorage.setItem('td-recent-dirs',JSON.stringify(list))}catch(e){}}
@@ -875,7 +875,7 @@ $('#dl-search').oninput=()=>{clearTimeout(state.downloadQueryTimer);state.downlo
 document.querySelectorAll('#dl-filter [data-dl-filter]').forEach(c=>{c.onclick=()=>setDownloadFilter(c.dataset.dlFilter)});
 $('#prioritize-selected-downloads').onclick=prioritizeSelectedDownloads;$('#retry-failed-downloads').onclick=retryFailedDownloads;
 $('#selection-bar-queue').onclick=openBatchDownloadDialog;$('#selection-bar-clear').onclick=clearChatSelection;
-// Runtime download tuning (settings page + bottom Xunlei status bar popover).
+// Runtime download tuning (settings page + bottom desktop status bar popover).
 function renderDownloadTuning(s){if(!s)return;state.downloadSettings=s;$('#ds-concurrent').value=String(s.max_concurrent);const parallel=$('#ds-parallel');if(![...(parallel.options||[])].some(o=>o.value===String(s.parallel_chunks)))parallel.append(new Option(String(s.parallel_chunks),String(s.parallel_chunks)));parallel.value=String(s.parallel_chunks);const limit=s.speed_limit||0,unit=limit&&limit%1048576!==0?1024:1048576;$('#ds-speed-unit').value=String(unit);$('#ds-speed').value=limit?String(Math.round(limit/unit*100)/100):'';$('#ds-status').textContent=`当前：同时 ${s.max_concurrent} 个文件 × 每文件 ${s.parallel_chunks} 块，${limit?'限速 '+fmtSpeed(limit):'不限速'}`;if($('#xl-pop-concurrent'))$('#xl-pop-concurrent').value=String(s.max_concurrent);if($('#xl-pop-parallel'))$('#xl-pop-parallel').value=String(s.parallel_chunks);if($('#xl-pop-speed'))$('#xl-pop-speed').value=limit?String(Math.round(limit/1048576*100)/100):'';document.querySelectorAll('#xl-speed-presets [data-speed-bps]').forEach(btn=>btn.setAttribute('aria-pressed',String(Number(btn.dataset.speedBps)===limit)));renderStatusBar()}
 async function loadDownloadTuning(){try{renderDownloadTuning(await api('/api/settings/download'))}catch(e){$('#ds-status').textContent='下载设置读取失败'}}
 $('#download-settings-form').onsubmit=async e=>{e.preventDefault();const raw=$('#ds-speed').value.trim(),value=raw?Number(raw):0;if(!Number.isFinite(value)||value<0)return notice('限速必须是非负数字',true);const body={max_concurrent:Number($('#ds-concurrent').value),parallel_chunks:Number($('#ds-parallel').value),speed_limit:Math.round(value*Number($('#ds-speed-unit').value))};const button=e.currentTarget.querySelector('[type="submit"]');if(button)button.disabled=true;try{renderDownloadTuning(await api('/api/settings/download',{method:'PUT',body:JSON.stringify(body)}));notice('下载设置已保存并立即生效')}catch(err){notice('下载设置保存失败：'+err.message,true)}finally{if(button)button.disabled=false}};

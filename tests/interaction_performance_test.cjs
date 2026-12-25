@@ -477,7 +477,7 @@ test('1.3.3 directory picker loads children lazily per level, supports breadcrum
   const calls=[];
   const ui=setup(async(url,opts)=>{
     calls.push({url,method:opts?.method||'GET',body:opts?.body});
-    if(url==='/api/download-directories')return {root:'/vol1/xunlei',roots:['/vol2/downloads','/vol1/xunlei'],selected:'other/短剧',directories:[]};
+    if(url==='/api/download-directories')return {root:'/vol1/medialib',roots:['/vol2/downloads','/vol1/medialib'],selected:'other/短剧',directories:[]};
     if(url.startsWith('/api/download-directories/children?')){
       const p=new URLSearchParams(url.split('?')[1]);
       const root=p.get('root'),rel=p.get('path')||'';
@@ -490,7 +490,7 @@ test('1.3.3 directory picker loads children lazily per level, supports breadcrum
   });
   ui.run('openDirectoryDialog()');await flush();
   assert.equal(ui.$('#directory-children').children.length,1);
-  assert.match(ui.$('#directory-breadcrumbs').textContent,/xunlei.*other.*短剧/);
+  assert.match(ui.$('#directory-breadcrumbs').textContent,/medialib.*other.*短剧/);
   // Clicking another root previews its folders without sending PUT
   const downloadsRootBtn=ui.$('#directory-roots').children[0];
   await downloadsRootBtn.click();await flush();
@@ -535,16 +535,16 @@ test('1.3.4 directory read uses roots header, never mislabels failures as other-
   assert.match(ui.$('#download-task-summary').textContent,/其他根目录 1 个/);
 });
 
-test('1.4.0 PC Xunlei shows all authorized roots with path labels, supports single/batch config dialog and record-only delete',async()=>{
+test('1.4.0 PC Desktop shows all authorized roots with path labels, supports single/batch config dialog and record-only delete',async()=>{
   const posts=[];
   const tasks=[
-    {id:'t1',status:'running',file_name:'movie.mp4',target_path:'/vol1/xunlei/other/tpd/movie.mp4',expected_size:2000,downloaded_bytes:1000,speed_bps:500000,eta_seconds:2},
+    {id:'t1',status:'running',file_name:'movie.mp4',target_path:'/vol1/medialib/other/tpd/movie.mp4',expected_size:2000,downloaded_bytes:1000,speed_bps:500000,eta_seconds:2},
     {id:'t2',status:'completed',file_name:'old.mp4',target_path:'/vol2/downloads/clips/old.mp4',expected_size:1000,downloaded_bytes:1000}
   ];
   const ui=setup(async(url,opts)=>{
     if(opts?.method==='POST')posts.push({url,body:opts.body?JSON.parse(opts.body):null});
     if(url==='/api/downloads')return tasks;
-    if(url==='/api/download-directories')return {root:'/vol1/xunlei',roots:['/vol2/downloads','/vol1/xunlei'],selected:'other/tpd',directories:[]};
+    if(url==='/api/download-directories')return {root:'/vol1/medialib',roots:['/vol2/downloads','/vol1/medialib'],selected:'other/tpd',directories:[]};
     if(url.includes('/selection/summary?preview=1'))return {count:2,bytes:3000,items:[{message_id:1,file_name:'a.mp4',size:1000},{message_id:2,file_name:'b.mp4',size:2000}]};
     if(url.endsWith('/downloads')&&opts?.method==='POST')return {created:1,existing:0,selected:1};
     if(url==='/api/downloads/actions')return {updated:1};
@@ -555,12 +555,12 @@ test('1.4.0 PC Xunlei shows all authorized roots with path labels, supports sing
   await ui.run('loadDownloads()');
   // Both authorized roots are visible under default 'all' scope
   assert.equal(ui.run('visibleDownloads().length'),1,'queue tab shows active running task');
-  assert.match(ui.$('#download-list').children[0].textContent,/xunlei \/ other\/tpd/);
+  assert.match(ui.$('#download-list').children[0].textContent,/medialib \/ other\/tpd/);
   ui.run("setDownloadView('completed')");
   assert.equal(ui.run('visibleDownloads().length'),1,'completed tab shows task in second authorized root too');
   assert.match(ui.$('#download-list').children[0].textContent,/downloads \/ clips/);
   // Root filter narrows to one root
-  ui.state.downloadRootFilter='/vol1/xunlei';ui.run('renderDownloads()');
+  ui.state.downloadRootFilter='/vol1/medialib';ui.run('renderDownloads()');
   assert.equal(ui.run('visibleDownloads().length'),0);
   ui.state.downloadRootFilter='all';ui.run('renderDownloads()');
   // Single download dialog opens and submits custom filename + options
@@ -636,7 +636,7 @@ test('2.0.3 batch download defaults to current-page selected items when stale ch
   const posts=[];
   const ui=setup(async(url,opts)=>{
     if(opts?.method==='POST')posts.push({url,body:opts.body?JSON.parse(opts.body):null});
-    if(url==='/api/download-directories')return {root:'/vol1/xunlei',roots:['/vol1/xunlei'],selected:'other/tpd',directories:[]};
+    if(url==='/api/download-directories')return {root:'/vol1/medialib',roots:['/vol1/medialib'],selected:'other/tpd',directories:[]};
     if(url.includes('/selection/summary?preview=1'))return {count:197,bytes:3200000000,items:[{message_id:1,file_name:'old.jpg',size:80000}]};
     if(url.endsWith('/downloads')&&opts?.method==='POST')return {created:2,existing:0,selected:2};
     return defaults(url);
