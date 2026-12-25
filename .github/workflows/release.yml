@@ -69,21 +69,15 @@ jobs:
           tar -C dist -czf "release-assets/teldeck-server_${VERSION}_darwin_arm64.tar.gz" teldeck-darwin-arm64 LICENSE README.md CHANGELOG.md
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
 
-      - name: Build fnOS Native FPK (when fnpack URL is configured)
-        env:
-          FNPACK_DOWNLOAD_URL: ${{ vars.FNPACK_DOWNLOAD_URL }}
+      - name: Build fnOS Native FPK Packages (x86 & ARM)
         run: |
-          if [ -z "${FNPACK_DOWNLOAD_URL}" ]; then
-            exit 0
-          fi
-          mkdir -p .tools
-          curl -fsSL "${FNPACK_DOWNLOAD_URL}" -o .tools/fnpack
-          chmod +x .tools/fnpack
           VERSION="${GITHUB_REF_NAME#v}"
           sed -i "s/^version[[:space:]]*=.*/version                    = ${VERSION}/" packaging/fnos/manifest
-          FNPACK_BIN="$PWD/.tools/fnpack" FNPACK_FLAGS="--nosign" bash packaging/fnos/build.sh
-          cp packaging/fnos/Teldeck_${VERSION}_x86.fpk* release-assets/
-          (cd release-assets && sha256sum Teldeck_* >> SHA256SUMS.txt)
+          FNOS_PLATFORM=x86 bash packaging/fnos/build.sh
+          FNOS_PLATFORM=arm bash packaging/fnos/build.sh
+          cp packaging/fnos/Teldeck_${VERSION}_x86.fpk release-assets/
+          cp packaging/fnos/Teldeck_${VERSION}_arm.fpk release-assets/
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
